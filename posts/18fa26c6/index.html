@@ -1,0 +1,1251 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>02-linux-shared-memory-kernel-internals | wdfk-prog的个人博客</title><meta name="author" content="Liya Huang"><meta name="copyright" content="Liya Huang"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="Linux 共享内存（二）：从 shm_open 到缺页异常，内核如何让两个进程访问同一份数据 摘要：以 glibc 2.40 与 Linux v6.12 源码为依据，沿共享对象创建、tmpfs 定位、mmap 建立 VMA、缺页异常、页缓存查找及 PTE 安装，解释两个进程为何共享同一数据页，以及映射与资源回收边界。   @[toc]上一篇从 Boost.Interprocess 的 sha">
+<meta property="og:type" content="article">
+<meta property="og:title" content="02-linux-shared-memory-kernel-internals">
+<meta property="og:url" content="https://wdfk-prog.space/posts/18fa26c6/index.html">
+<meta property="og:site_name" content="wdfk-prog的个人博客">
+<meta property="og:description" content="Linux 共享内存（二）：从 shm_open 到缺页异常，内核如何让两个进程访问同一份数据 摘要：以 glibc 2.40 与 Linux v6.12 源码为依据，沿共享对象创建、tmpfs 定位、mmap 建立 VMA、缺页异常、页缓存查找及 PTE 安装，解释两个进程为何共享同一数据页，以及映射与资源回收边界。   @[toc]上一篇从 Boost.Interprocess 的 sha">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://wdfk-prog.space/images/covers/04.jpg">
+<meta property="article:published_time" content="2026-11-20T09:13:51.000Z">
+<meta property="article:modified_time" content="2026-11-20T09:13:53.420Z">
+<meta property="article:author" content="Liya Huang">
+<meta property="article:tag" content="linux">
+<meta property="article:tag" content="user">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://wdfk-prog.space/images/covers/04.jpg"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "02-linux-shared-memory-kernel-internals",
+  "url": "https://wdfk-prog.space/posts/18fa26c6/",
+  "image": "https://wdfk-prog.space/images/covers/04.jpg",
+  "datePublished": "2026-11-20T09:13:51.000Z",
+  "dateModified": "2026-11-20T09:13:53.420Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Liya Huang",
+      "url": "https://github.com/wdfk-prog"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/images/favicon.png"><link rel="canonical" href="https://wdfk-prog.space/posts/18fa26c6/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="preconnect" href="//www.google-analytics.com" crossorigin=""/><link rel="preconnect" href="//hm.baidu.com"/><link rel="preconnect" href="//static.cloudflareinsights.com"/><link rel="preconnect" href="//www.clarity.ms"/><link rel="preconnect" href="//busuanzi.ibruce.info"/><meta name="google-site-verification" content="xxxxxx"/><meta name="baidu-site-verification" content="xxxxxxx"/><link rel="stylesheet" href="/css/index.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free/css/all.min.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/node-snackbar/dist/snackbar.min.css" media="print" onload="this.media='all'"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fancyapps/ui/dist/fancybox/fancybox.min.css" media="print" onload="this.media='all'"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!true && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0d0d0d')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#ffffff')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script async="async" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script><script>(adsbygoogle = window.adsbygoogle || []).push({
+  google_ad_client: 'ca-pub-3978542742563797',
+  enable_page_level_ads: 'true'
+});</script><script>var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?3c49dd4913ab43efb1bfc8d12b1cded9";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+btf.addGlobalFn('pjaxComplete', () => {
+  _hmt.push(['_trackPageview',window.location.pathname])
+}, 'baidu_analytics')
+</script><script async="async" src="https://www.googletagmanager.com/gtag/js?id=G-PF2CVP2PL4"></script><script>window.dataLayer = window.dataLayer || []
+function gtag(){dataLayer.push(arguments)}
+gtag('js', new Date())
+gtag('config', 'G-PF2CVP2PL4')
+btf.addGlobalFn('pjaxComplete', () => {
+  gtag('config', 'G-PF2CVP2PL4', {'page_path': window.location.pathname})
+}, 'google_analytics')
+</script><script defer="defer" data-pjax="data-pjax" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;: &quot;17ff914b5e28493597b7dc19f3356022&quot;}"></script><script>(function(c,l,a,r,i,t,y){
+    c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+    t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+    y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+})(window, document, "clarity", "script", "tkaenn1tjv");
+</script><script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+"https://www.googletagmanager.com/gtm.js?id="+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-MF3J339H');
+btf.addGlobalFn('pjaxComplete', () => {
+  dataLayer.push({'event': 'pjaxComplete', 'page_title': document.title, 'page_location': location.href, 'page_path': window.location.pathname})
+}, 'google_tag_manager')</script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.json","preload":false,"top_n_per_article":1,"unescape":false,"pagination":{"enable":false,"hitsPerPage":8},"languages":{"hits_empty":"未找到符合您查询的内容：${query}","hits_stats":"共找到 ${hits} 篇文章"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":400,"highlightFullpage":true,"highlightMacStyle":true},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: true,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'fancybox',
+  Snackbar: {"chs_to_cht":"已切换为繁体中文","cht_to_chs":"已切换为简体中文","day_to_night":"已切换为深色模式","night_to_day":"已切换为浅色模式","bgLight":"#49b1f5","bgDark":"#1f1f1f","position":"bottom-left"},
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: true,
+  percent: {
+    toc: true,
+    rightside: true,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '02-linux-shared-memory-kernel-internals',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><meta name="generator" content="Hexo 8.0.0"><link rel="alternate" href="/atom.xml" title="wdfk-prog的个人博客" type="application/atom+xml">
+</head><body><div id="loading-box"><div class="loading-left-bg"></div><div class="loading-right-bg"></div><div class="spinner-box"><div class="configure-border-1"><div class="configure-core"></div></div><div class="configure-border-2"><div class="configure-core"></div></div><div class="loading-word">加载中...</div></div></div><script>(()=>{
+  const $loadingBox = document.getElementById('loading-box')
+  const $body = document.body
+  const preloader = {
+    endLoading: () => {
+      if ($loadingBox.classList.contains('loaded')) return
+      $body.style.overflow = ''
+      $loadingBox.classList.add('loaded')
+    },
+    initLoading: () => {
+      $body.style.overflow = 'hidden'
+      $loadingBox.classList.remove('loaded')
+    }
+  }
+
+  preloader.initLoading()
+
+  if (document.readyState === 'complete') {
+    preloader.endLoading()
+  } else {
+    window.addEventListener('load', preloader.endLoading)
+    document.addEventListener('DOMContentLoaded', preloader.endLoading)
+    // Add timeout protection: force end after 7 seconds
+    setTimeout(preloader.endLoading, 7000)
+  }
+
+  if (true) {
+    btf.addGlobalFn('pjaxSend', preloader.initLoading, 'preloader_init')
+    btf.addGlobalFn('pjaxComplete', preloader.endLoading, 'preloader_end')
+  }
+})()</script><div id="web_bg" style="background-image: url(/images/subtle-texture.png);"></div><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus"><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/avatar.png" onerror="this.onerror=null;this.src='/images/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">文章</div><div class="length-num">683</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">67</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">72</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><span class="site-page group"><i class="fa-fw fas fa-book-open"></i><span> 页面</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></li><li><a class="site-page child" href="/gallery/"><i class="fa-fw fas fa-images"></i><span> 图库</span></a></li><li><a class="site-page child" href="/shuoshuo/"><i class="fa-fw fas fa-quote-left"></i><span> 说说</span></a></li><li><a class="site-page child" href="/link/"><i class="fa-fw fas fa-link"></i><span> 示例</span></a></li></ul></div><div class="menus_item"><span class="site-page group hide"><i class="fa-fw fas fa-list"></i><span> 清单</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/music/"><i class="fa-fw fas fa-music"></i><span> 音乐</span></a></li><li><a class="site-page child" href="/movies/"><i class="fa-fw fas fa-video"></i><span> 电影</span></a></li><li><a class="site-page child" href="/books/"><i class="fa-fw fas fa-book"></i><span> 书籍</span></a></li><li><a class="site-page child" href="/games/"><i class="fa-fw fas fa-gamepad"></i><span> 游戏</span></a></li><li><a class="site-page child" href="/songs/"><i class="fa-fw fas fa-music"></i><span> 歌曲</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-comments"></i><span> 留言板</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-heart"></i><span> 关于</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header" style="background-image: url(/images/covers/04.jpg);"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img class="site-icon" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/my-logo.png" alt="Logo"><span class="site-name">wdfk-prog的个人博客</span></a><a class="nav-page-title" href="/"><span class="site-name">02-linux-shared-memory-kernel-internals</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  返回首页</span></span></a></span><div id="menus"><div id="search-button"><span class="site-page social-icon search"><i class="fas fa-search fa-fw"></i><span> 搜索</span></span></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><span class="site-page group"><i class="fa-fw fas fa-book-open"></i><span> 页面</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></li><li><a class="site-page child" href="/gallery/"><i class="fa-fw fas fa-images"></i><span> 图库</span></a></li><li><a class="site-page child" href="/shuoshuo/"><i class="fa-fw fas fa-quote-left"></i><span> 说说</span></a></li><li><a class="site-page child" href="/link/"><i class="fa-fw fas fa-link"></i><span> 示例</span></a></li></ul></div><div class="menus_item"><span class="site-page group hide"><i class="fa-fw fas fa-list"></i><span> 清单</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/music/"><i class="fa-fw fas fa-music"></i><span> 音乐</span></a></li><li><a class="site-page child" href="/movies/"><i class="fa-fw fas fa-video"></i><span> 电影</span></a></li><li><a class="site-page child" href="/books/"><i class="fa-fw fas fa-book"></i><span> 书籍</span></a></li><li><a class="site-page child" href="/games/"><i class="fa-fw fas fa-gamepad"></i><span> 游戏</span></a></li><li><a class="site-page child" href="/songs/"><i class="fa-fw fas fa-music"></i><span> 歌曲</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-comments"></i><span> 留言板</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-heart"></i><span> 关于</span></a></div></div><div id="toggle-menu"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></div></div></nav><div id="post-info"><h1 class="post-title">02-linux-shared-memory-kernel-internals<a class="post-edit-link" href="null_posts/linux/user/02-linux-shared-memory-kernel-internals.md" title="编辑" target="_blank"><i class="fas fa-pencil-alt"></i></a></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">发表于</span><time class="post-meta-date-created" datetime="2026-11-20T09:13:51.000Z" title="发表于 2026-11-20 17:13:51">2026-11-20</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">更新于</span><time class="post-meta-date-updated" datetime="2026-11-20T09:13:53.420Z" title="更新于 2026-11-20 17:13:53">2026-11-20</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/linux/">linux</a><i class="fas fa-angle-right post-meta-separator"></i><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/linux/user/">user</a></span></div><div class="meta-secondline"><span class="post-meta-separator">|</span><span class="post-meta-wordcount"><i class="far fa-file-word fa-fw post-meta-icon"></i><span class="post-meta-label">总字数:</span><span class="word-count">6.4k</span><span class="post-meta-separator">|</span><i class="far fa-clock fa-fw post-meta-icon"></i><span class="post-meta-label">阅读时长:</span><span>22分钟</span></span><span class="post-meta-separator">|</span><span class="post-meta-pv-cv" id="" data-flag-title=""><i class="far fa-eye fa-fw post-meta-icon"></i><span class="post-meta-label">浏览量:</span><span id="busuanzi_value_page_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></span><span class="post-meta-separator">|</span><span class="post-meta-commentcount"><i class="far fa-comments fa-fw post-meta-icon"></i><span class="post-meta-label">评论数:</span><a href="/posts/18fa26c6/#post-comment"><span class="gitalk-comment-count"><i class="fa-solid fa-spinner fa-spin"></i></span></a></span></div></div></div></header><main class="layout" id="content-inner"><div id="post"><article class="container post-content" id="article-container"><div id="post-outdate-notice" data="{&quot;limitDay&quot;:365,&quot;messagePrev&quot;:&quot;已经过了&quot;,&quot;messageNext&quot;:&quot;自上次更新以来，文章的内容可能已经过时&quot;,&quot;postUpdate&quot;:&quot;2026-11-20 17:13:53&quot;}" hidden></div><meta name="referrer" content="no-referrer" />
+
+<h1 id="Linux-共享内存（二）：从-shm-open-到缺页异常，内核如何让两个进程访问同一份数据"><a href="#Linux-共享内存（二）：从-shm-open-到缺页异常，内核如何让两个进程访问同一份数据" class="headerlink" title="Linux 共享内存（二）：从 shm_open 到缺页异常，内核如何让两个进程访问同一份数据"></a>Linux 共享内存（二）：从 shm_open 到缺页异常，内核如何让两个进程访问同一份数据</h1><blockquote>
+<p>摘要：以 glibc 2.40 与 Linux v6.12 源码为依据，沿共享对象创建、tmpfs 定位、mmap 建立 VMA、缺页异常、页缓存查找及 PTE 安装，解释两个进程为何共享同一数据页，以及映射与资源回收边界。</p>
+</blockquote>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/b09473633c7f40679977fc90f2969e5d.png" alt="在这里插入图片描述"></p>
+<p>@[toc]<br>上一篇从 Boost.Interprocess 的 <code>shared_memory_object</code> 和 <code>mapped_region</code> 出发，讨论了进程间共享数据和状态恢复。底层仍有一个需要解释的问题：<strong>两个进程分别调用映射接口、得到两个可能完全不同的虚拟地址，Linux 为什么会让它们访问同一份数据？</strong></p>
+<p>POSIX 共享内存（Portable Operating System Interface，共享内存接口的一部分）使互不相关的进程能够凭名称打开同一个对象，再用 <code>mmap()</code> 将对象映射到各自的虚拟地址空间。它位于应用程序与 Linux 文件系统、虚拟内存管理之间；名称、文件对象、虚拟内存区域和物理页的关联不是 C++ 指针语言特性，而是操作系统建立的关系。[S1][S2][S3]</p>
+<p>本文固定源码基线：<strong>glibc 2.40、Linux 主线内核 v6.12、x86-64、MMU 可用、启用 tmpfs 的普通 POSIX 具名共享内存</strong>。不把 System V <code>shmget()/shmat()</code>、<code>memfd_create()</code>、<code>MAP_SHARED | MAP_ANONYMOUS</code>、<code>hugetlbfs</code> 的实现混入主调用链，也不将这条 glibc 路径等同于 Boost 在全部操作系统上的所有后端。下面的函数名、条件分支及相对路径均按这一源码基线解释。[S1][S3][S4][S5]</p>
+<h2 id="1-shm-open-首先进入哪里：glibc-把名称变成文件路径"><a href="#1-shm-open-首先进入哪里：glibc-把名称变成文件路径" class="headerlink" title="1. shm_open() 首先进入哪里：glibc 把名称变成文件路径"></a>1. <code>shm_open()</code> 首先进入哪里：glibc 把名称变成文件路径</h2><p>对 POSIX 具名共享内存而言，应用通常先调用 <code>shm_open(&quot;/demo&quot;, O_CREAT | O_RDWR, ...)</code>，再调用 <code>ftruncate()</code> 设置对象长度，最后执行 <code>mmap(..., MAP_SHARED, fd, 0)</code>。此处仅以这些接口作为追踪入口；官方 <a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man7/shm_overview.7.html"><code>shm_overview(7)</code></a> 和 <a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man3/shm_open.3.html"><code>shm_open(3)</code></a> 已提供完整的 C 示例，不再重复编写示例程序。[S6]</p>
+<p>首先必须消除一个名称造成的误解：<strong>glibc 的 <code>shm_open()</code> 是库函数，不是名为 <code>shm_open</code> 的 Linux 内核系统调用。</strong> <code>shm_open(3)</code> 的手册章节号 <code>3</code> 也反映了它属于库接口；<code>mmap(2)</code> 才是系统调用接口。[S1][S6]</p>
+<p>进入 glibc 2.40 的 <code>rt/shm_open.c::__shm_open()</code>。以下是该函数开头的连续源码片段：[S1]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">int</span></span><br><span class="line">__shm_open (<span class="type">const</span> <span class="type">char</span> *name, <span class="type">int</span> oflag, <span class="type">mode_t</span> mode)</span><br><span class="line">&#123;</span><br><span class="line">  <span class="class"><span class="keyword">struct</span> <span class="title">shmdir_name</span> <span class="title">dirname</span>;</span></span><br><span class="line">  <span class="type">int</span> ret =__shm_get_name (&amp;dirname, name, <span class="literal">false</span>);</span><br><span class="line">  <span class="keyword">if</span> (ret != <span class="number">0</span>)</span><br><span class="line">    &#123;</span><br><span class="line">      __set_errno (ret);</span><br><span class="line">      <span class="keyword">return</span> <span class="number">-1</span>;</span><br><span class="line">    &#125;</span><br></pre></td></tr></table></figure>
+
+<p>这里的 <code>name</code> 还不是 Linux 内核的页框编号，也不是指针，而是<strong>共享对象的逻辑名称</strong>。进入 <code>posix/shm-directory.c::__shm_get_name()</code> 后，glibc 使用 <code>SHMDIR</code> 目录前缀、规范化名称并检查非法字符；在此版本的 Linux 实现中，典型结果是将 <code>/demo</code> 组合为 <code>/dev/shm/demo</code>。[S1]</p>
+<p>同一 <code>__shm_open()</code> 后续执行的关键语句为：[S1]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">int</span> fd = __open64_nocancel (dirname.name, oflag, mode);</span><br></pre></td></tr></table></figure>
+
+<p><code>__shm_open()</code> 在此之前还会设置 <code>O_NOFOLLOW | O_CLOEXEC</code> 等标志。继续进入 <code>sysdeps/unix/sysv/linux/open64_nocancel.c::__open64_nocancel()</code>，它通过 <code>INLINE_SYSCALL_CALL(openat, AT_FDCWD, ...)</code> 进入 Linux 的 <code>openat</code> 系统调用。[S1]</p>
+<p>因此，典型的 glibc 2.40 路径是：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">应用调用 shm_open(&quot;/demo&quot;, ...)</span><br><span class="line">  → glibc::__shm_open()</span><br><span class="line">  → glibc::__shm_get_name()   名称转为 /dev/shm/demo</span><br><span class="line">  → glibc::__open64_nocancel()</span><br><span class="line">  → Linux::openat 系统调用</span><br></pre></td></tr></table></figure>
+
+<p>这同时解释了两个现象。第一，进程 A 和 B 可以独立调用 <code>shm_open()</code>，不需要共享 C++ 对象或彼此传递指针；内核最终按文件系统路径查找的是共享资源。第二，<strong>字符串相同只是必要条件之一</strong>：还需要路径在进程各自的挂载命名空间中指向同一个对象，并通过访问权限检查。不同容器或挂载命名空间内即使使用相同的 POSIX 名称，也未必对应同一个 inode。[S1][S2][S6]</p>
+<h2 id="2-openat-如何找到同一个对象：VFS、dentry-和-tmpfs-inode"><a href="#2-openat-如何找到同一个对象：VFS、dentry-和-tmpfs-inode" class="headerlink" title="2. openat() 如何找到同一个对象：VFS、dentry 和 tmpfs inode"></a>2. <code>openat()</code> 如何找到同一个对象：VFS、dentry 和 tmpfs inode</h2><p><code>/dev/shm</code> 通常挂载为 <strong>tmpfs</strong>。它是 Linux 提供的基于内存管理机制的文件系统，文件可受内存限制管理，并且在允许时可使用 swap；“位于 tmpfs”不意味着文件内容永远锁定在 RAM、不发生换出，也不意味着内容会在重启后持久化。[S3][S6]</p>
+<p>进程发起的 <code>openat</code> 进入 Linux v6.12 的 <code>fs/open.c::SYSCALL_DEFINE4(openat)</code>，由 <code>do_sys_open()</code> 转入 <code>do_sys_openat2()</code>。后者申请本进程文件描述符槽位，通过 <code>do_filp_open()</code> 打开文件，最后调用 <code>fd_install()</code> 将成功打开的 <code>struct file *</code> 安装到进程的文件描述符表。[S2]</p>
+<p>继续进入 <code>fs/namei.c::do_filp_open()</code>。它调用 <code>path_openat()</code>，后者沿路径分量完成 VFS 名称查找，最后处理文件打开。首次 <code>O_CREAT</code> 且目标文件不存在时，关键创建分支发生在 <code>open_last_lookups() → lookup_open()</code>。<code>lookup_open()</code> 中实际承担创建职责的连续片段如下：[S2]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> (!dir_inode-&gt;i_op-&gt;create) &#123;</span><br><span class="line">    error = -EACCES;</span><br><span class="line">    <span class="keyword">goto</span> out_dput;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">error = dir_inode-&gt;i_op-&gt;create(idmap, dir_inode, dentry,</span><br><span class="line">                                mode, open_flag &amp; O_EXCL);</span><br></pre></td></tr></table></figure>
+
+<p>这里的 <code>i_op</code> 是目录 inode 的 <strong>inode operations（文件系统 inode 操作集合）</strong>。VFS 并不直接分配共享内存物理页，而是把“创建一个文件”的操作交给该目录所属文件系统。<strong>需要特别注意实际调用点是 <code>lookup_open()</code> 直接执行 <code>dir_inode-&gt;i_op-&gt;create</code>，不能把另外存在的 <code>vfs_create()</code> 函数机械插入这条已确认的 <code>openat</code> 创建路径。</strong> [S2]</p>
+<p>对于 tmpfs，目录的 <code>i_op-&gt;create</code> 对应 <code>mm/shmem.c::shmem_create()</code>。该函数的主要实现非常短：[S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">static</span> <span class="type">int</span> <span class="title function_">shmem_create</span><span class="params">(<span class="keyword">struct</span> mnt_idmap *idmap, <span class="keyword">struct</span> inode *dir,</span></span><br><span class="line"><span class="params">                        <span class="keyword">struct</span> dentry *dentry, <span class="type">umode_t</span> mode, <span class="type">bool</span> excl)</span></span><br><span class="line">&#123;</span><br><span class="line">    <span class="keyword">return</span> shmem_mknod(idmap, dir, dentry, mode | S_IFREG, <span class="number">0</span>);</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p><code>shmem_mknod()</code> 调用 <code>shmem_get_inode()</code> 创建 inode，并使用 <code>d_instantiate(dentry, inode)</code> 将新 inode 与该名称的目录项关联。于是 <code>/dev/shm/demo</code> 对应一个真实的 VFS 文件对象：</p>
+<ul>
+<li><strong>dentry（目录项缓存）</strong>：表达当前目录中名称与 inode 的关联；</li>
+<li><strong>inode（索引节点）</strong>：表达文件自身身份、长度、权限和对应的页缓存管理对象；</li>
+<li><strong>struct file（打开文件实例）</strong>：表达一次打开操作及其文件位置、标志和引用关系；</li>
+<li><strong>fd（文件描述符）</strong>：只在当前进程的描述符表中有意义的整数索引。[S2][S3]</li>
+</ul>
+<p>后续另一个进程执行 <code>openat(&quot;/dev/shm/demo&quot;, ...)</code> 时，只要路径最终解析到同一 inode，便会打开同一个文件系统对象。两个进程的 <code>fd</code> 数字可以不同，各自的 <code>struct file</code> 也可以不同，<strong>共享身份锚点是同一个 tmpfs inode，而不是 fd 数值或用户态指针</strong>。[S2][S3]</p>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/ce2ae75398194830ae7eeb6626ec0963.png" alt="在这里插入图片描述"></p>
+<p>这张图应重点区分“名称解析”“每个进程的映射元数据”和“底层共享数据”：同一个名称最终解析到同一个 inode，但并未要求两个进程的虚拟地址、VMA 或文件描述符相同。</p>
+<h2 id="3-ftruncate-设置的是对象长度，并非立即分配全部物理页"><a href="#3-ftruncate-设置的是对象长度，并非立即分配全部物理页" class="headerlink" title="3. ftruncate() 设置的是对象长度，并非立即分配全部物理页"></a>3. <code>ftruncate()</code> 设置的是对象长度，并非立即分配全部物理页</h2><p>新创建的 POSIX 共享内存对象初始长度为 0。应用调用 <code>ftruncate(fd, size)</code>，是为后续合法映射和访问设置文件长度；如果访问超过文件实际长度所覆盖的范围，文件映射可能因缺少有效后备数据而触发 <code>SIGBUS</code>。[S6]</p>
+<p>在 Linux v6.12 中，<code>fs/open.c::SYSCALL_DEFINE2(ftruncate)</code> 经 <code>do_sys_ftruncate()</code>、<code>do_ftruncate()</code>、<code>do_truncate()</code> 等文件系统路径修改 inode 属性。tmpfs 的 <code>mm/shmem.c::shmem_setattr()</code> 负责检查相关大小修改条件，并在需要时更新长度；其中关键赋值是：[S2][S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> (newsize != oldsize) &#123;</span><br><span class="line">    error = shmem_reacct_size(SHMEM_I(inode)-&gt;flags,</span><br><span class="line">                              oldsize, newsize);</span><br><span class="line">    <span class="keyword">if</span> (error)</span><br><span class="line">        <span class="keyword">return</span> error;</span><br><span class="line">    i_size_write(inode, newsize);</span><br><span class="line">    update_mtime = <span class="literal">true</span>;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p><strong><code>i_size</code> 改变不等于为整个文件长度立刻分配同等数量的物理页。</strong> 正常的 tmpfs 文件内容可以按需创建；若缩小文件，<code>shmem_setattr()</code> 还会清理被截断范围的页面及相关映射。原来有效的映射地址并不因此自动变成仍可安全访问的数据。[S3]</p>
+<p>完成这一步，进程得到的是一个有名称、有 inode、有长度的共享对象；尚未回答该对象如何进入进程虚拟地址空间。</p>
+<h2 id="4-mmap-为什么能够返回一个可用地址：先建立-VMA，再绑定回调"><a href="#4-mmap-为什么能够返回一个可用地址：先建立-VMA，再绑定回调" class="headerlink" title="4. mmap() 为什么能够返回一个可用地址：先建立 VMA，再绑定回调"></a>4. <code>mmap()</code> 为什么能够返回一个可用地址：先建立 VMA，再绑定回调</h2><h3 id="4-1-x86-64-的系统调用入口"><a href="#4-1-x86-64-的系统调用入口" class="headerlink" title="4.1 x86-64 的系统调用入口"></a>4.1 x86-64 的系统调用入口</h3><p>当应用调用 <code>mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)</code> 时，在本文固定的 x86-64 基线中，对应内核入口位于 <code>arch/x86/kernel/sys_x86_64.c::SYSCALL_DEFINE6(mmap)</code>：[S4]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line">SYSCALL_DEFINE6(mmap, <span class="type">unsigned</span> <span class="type">long</span>, addr, <span class="type">unsigned</span> <span class="type">long</span>, len,</span><br><span class="line">                <span class="type">unsigned</span> <span class="type">long</span>, prot, <span class="type">unsigned</span> <span class="type">long</span>, flags,</span><br><span class="line">                <span class="type">unsigned</span> <span class="type">long</span>, fd, <span class="type">unsigned</span> <span class="type">long</span>, off)</span><br><span class="line">&#123;</span><br><span class="line">    <span class="keyword">if</span> (off &amp; ~PAGE_MASK)</span><br><span class="line">        <span class="keyword">return</span> -EINVAL;</span><br><span class="line"></span><br><span class="line">    <span class="keyword">return</span> ksys_mmap_pgoff(addr, len, prot, flags, fd, off &gt;&gt; PAGE_SHIFT);</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p><code>off</code> 是<strong>字节偏移</strong>；<code>ksys_mmap_pgoff()</code> 接收的是按页计算的文件偏移。偏移不满足页对齐要求时会返回 <code>-EINVAL</code>。<code>MAP_SHARED</code> 告诉内核此映射采用共享语义；如果改用 <code>MAP_PRIVATE</code>，写入通常触发写时复制（Copy-on-Write，COW），不能再把写入传播到同一文件的其他共享映射视为当然结果。[S4][S6]</p>
+<p>进入 <code>mm/mmap.c::ksys_mmap_pgoff()</code>：对于这条<strong>非匿名、非 hugetlb</strong> 的文件映射路径，函数通过 <code>fget(fd)</code> 从当前进程的描述符表获得 <code>struct file *</code>，随后调用 <code>vm_mmap_pgoff(file, ...)</code>，返回前释放这一临时引用。[S4]</p>
+<p><code>mm/util.c::vm_mmap_pgoff()</code> 执行安全检查、持有 <code>mmap_write_lock</code>，再调用 <code>do_mmap()</code>。<code>mm/mmap.c::do_mmap()</code> 校验长度、地址、文件权限、<code>MAP_SHARED</code> 等条件，选定可用虚拟地址区间后进入 <code>mmap_region()</code>。[S4]</p>
+<h3 id="4-2-mmap-region-创建-VMA，不是直接给用户返回物理地址"><a href="#4-2-mmap-region-创建-VMA，不是直接给用户返回物理地址" class="headerlink" title="4.2 mmap_region() 创建 VMA，不是直接给用户返回物理地址"></a>4.2 <code>mmap_region()</code> 创建 VMA，不是直接给用户返回物理地址</h3><p><code>mmap_region()</code> 进一步调用 <code>__mmap_region()</code>。在需要新建 VMA 的分支中，内核执行 <code>vm_area_alloc(mm)</code>，设置 VMA 的 <code>[vm_start, vm_end)</code>、<code>vm_pgoff</code> 和权限；然后保留 <code>file</code> 引用，并把映射请求交给文件系统：[S4]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> (file) &#123;</span><br><span class="line">    vma-&gt;vm_file = get_file(file);</span><br><span class="line">    error = mmap_file(file, vma);</span><br><span class="line">    <span class="keyword">if</span> (error)</span><br><span class="line">        <span class="keyword">goto</span> unmap_and_free_file_vma;</span><br></pre></td></tr></table></figure>
+
+<p><code>VMA</code> 是 <code>struct vm_area_struct</code>，表示进程的一段连续<strong>虚拟地址区间及其访问规则</strong>。<code>vma-&gt;vm_mm</code> 指向当前进程的地址空间；<code>vma-&gt;vm_file</code> 保存映射关联的文件对象。注意 <code>get_file(file)</code> 增加的是文件引用计数，<strong>因此 <code>mmap()</code> 成功后关闭原来的 fd，并不要求已建立的映射立即失效</strong>。[S4][S6]</p>
+<p>这里通过 <code>mmap_file(file, vma)</code> 分派到文件对象的 <code>file-&gt;f_op-&gt;mmap</code>。前文 tmpfs 创建普通文件时，<code>mm/shmem.c::__shmem_get_inode()</code> 已绑定：[S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">case</span> S_IFREG:</span><br><span class="line">    inode-&gt;i_mapping-&gt;a_ops = &amp;shmem_aops;</span><br><span class="line">    inode-&gt;i_op = &amp;shmem_inode_operations;</span><br><span class="line">    inode-&gt;i_fop = &amp;shmem_file_operations;</span><br></pre></td></tr></table></figure>
+
+<p>而 <code>shmem_file_operations</code> 中的 <code>.mmap = shmem_mmap</code>，意味着本次映射进入 <code>mm/shmem.c::shmem_mmap()</code>。该函数检查必要约束，然后将 VMA 的 <code>vm_ops</code> 设置为 <code>shmem_vm_ops</code>，或在创建映射时 inode 已无名称链接的情况下设置为 <code>shmem_anon_vm_ops</code>；<strong>两者的普通缺页回调均为 <code>shmem_fault()</code></strong>。[S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">static</span> <span class="type">const</span> <span class="class"><span class="keyword">struct</span> <span class="title">vm_operations_struct</span> <span class="title">shmem_vm_ops</span> =</span> &#123;</span><br><span class="line">    .fault      = shmem_fault,</span><br><span class="line">    .map_pages  = filemap_map_pages,</span><br></pre></td></tr></table></figure>
+
+<p>至此，<code>mmap()</code> 已经完成关键装配：进程知道“哪段虚拟地址属于哪个文件、文件内起点是多少、缺页时调用谁”。在不要求预填充的常规映射中，<strong>这并不表示每一个虚拟页都已经拥有有效的物理页表项</strong>。默认采用按需缺页的策略；<code>MAP_POPULATE</code>、预先存在的映射合并、透明大页等条件可能改变细节。[S4][S5][S6]</p>
+<h2 id="5-第一次真正访问：缺页异常如何找到或创建共享数据页"><a href="#5-第一次真正访问：缺页异常如何找到或创建共享数据页" class="headerlink" title="5. 第一次真正访问：缺页异常如何找到或创建共享数据页"></a>5. 第一次真正访问：缺页异常如何找到或创建共享数据页</h2><p>这是整条机制最关键的一段。应用已经获得指针，但某个虚拟页的 PTE（Page Table Entry，页表项）可能尚不存在。<strong>PTE 与 VMA 不是一个对象</strong>：VMA 是内核对虚拟区间的管理记录；PTE 是 CPU 的内存管理单元（MMU）执行地址转换时使用的页表记录。[S5]</p>
+<h3 id="5-1-从-CPU-的-PF-到-do-fault"><a href="#5-1-从-CPU-的-PF-到-do-fault" class="headerlink" title="5.1 从 CPU 的 #PF 到 do_fault()"></a>5.1 从 CPU 的 <code>#PF</code> 到 <code>do_fault()</code></h3><p>以普通的缺失 PTE、非透明大页路径为例，CPU 在访问尚无有效页表映射的地址时产生 x86 页故障异常 <code>#PF</code>。架构相关入口在 <code>arch/x86/mm/fault.c</code> 中进入 <code>do_user_addr_fault()</code>，它找到覆盖该地址的 VMA、检查访问权限，然后直接调用 <code>handle_mm_fault()</code>。[S5]</p>
+<p><code>mm/memory.c::handle_mm_fault()</code> 对普通 VMA 进入 <code>__handle_mm_fault()</code>；后者构造 <code>struct vm_fault</code>，并将故障地址对应的文件页索引保存到 <code>pgoff</code>：[S5]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="class"><span class="keyword">struct</span> <span class="title">vm_fault</span> <span class="title">vmf</span> =</span> &#123;</span><br><span class="line">    .vma = vma,</span><br><span class="line">    .address = address &amp; PAGE_MASK,</span><br><span class="line">    .real_address = address,</span><br><span class="line">    .flags = flags,</span><br><span class="line">    .pgoff = linear_page_index(vma, address),</span><br><span class="line">    .gfp_mask = __get_fault_gfp_mask(vma),</span><br><span class="line">&#125;;</span><br></pre></td></tr></table></figure>
+
+<p>对于普通文件映射，这个页索引可以理解为：</p>
+<p><code>文件页索引 = vma-&gt;vm_pgoff + ((故障虚拟地址 - vma-&gt;vm_start) / PAGE_SIZE)</code>。</p>
+<p>这就把<strong>进程自己的虚拟地址</strong>转化成了<strong>共享文件内部的页偏移</strong>。不同进程即使拥有不同的 <code>vm_start</code>，只要访问同一文件的同一个偏移，就会计算出相同的文件页索引。[S5]</p>
+<p><code>__handle_mm_fault()</code> 逐层处理页表结构并进入 <code>handle_pte_fault()</code>。对于尚不存在的 PTE，后者调用 <code>do_pte_missing()</code>；由于这条路径对应文件 VMA 而非纯匿名 VMA，<code>do_pte_missing()</code> 转入 <code>do_fault()</code>。[S5]</p>
+<p><code>mm/memory.c::do_fault()</code> 根据故障类型选择分支：<strong>读缺页进入 <code>do_read_fault()</code>；共享可写映射发生写缺页则进入 <code>do_shared_fault()</code></strong>；私有写缺页是另外的 <code>do_cow_fault()</code> 路径。两个共享文件缺页分支都会在相应条件下通过 <code>__do_fault()</code> 执行文件 VMA 的回调：[S5]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">ret = vma-&gt;vm_ops-&gt;fault(vmf);</span><br></pre></td></tr></table></figure>
+
+<p>由于上一节 <code>shmem_mmap()</code> 已将 <code>vma-&gt;vm_ops</code> 绑定到 shmem 实现，<strong>这里真正进入的是 <code>mm/shmem.c::shmem_fault()</code></strong>。这是 <code>mmap()</code> 阶段注册回调与首次访问阶段触发回调之间完整的桥接关系。[S3][S5]</p>
+<h3 id="5-2-shmem-fault-如何连接-inode-与-folio"><a href="#5-2-shmem-fault-如何连接-inode-与-folio" class="headerlink" title="5.2 shmem_fault() 如何连接 inode 与 folio"></a>5.2 <code>shmem_fault()</code> 如何连接 inode 与 folio</h3><p>进入 <code>mm/shmem.c::shmem_fault()</code> 后，内核先从当前 VMA 持有的文件对象中取出 inode，再以刚算出的 <code>vmf-&gt;pgoff</code> 查找对应数据页。下面是该函数的关键连续实现：[S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">WARN_ON_ONCE(vmf-&gt;page != <span class="literal">NULL</span>);</span><br><span class="line">err = shmem_get_folio_gfp(inode, vmf-&gt;pgoff, <span class="number">0</span>, &amp;folio, SGP_CACHE,</span><br><span class="line">                          gfp, vmf, &amp;ret);</span><br><span class="line"><span class="keyword">if</span> (err)</span><br><span class="line">    <span class="keyword">return</span> vmf_error(err);</span><br><span class="line"><span class="keyword">if</span> (folio) &#123;</span><br><span class="line">    vmf-&gt;page = folio_file_page(folio, vmf-&gt;pgoff);</span><br><span class="line">    ret |= VM_FAULT_LOCKED;</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">return</span> ret;</span><br></pre></td></tr></table></figure>
+
+<p>这里的 <strong>folio</strong> 是 Linux 内核描述一组页面的内存管理对象，单页场景可视为承载一个页的数据；它既不等于用户态指针，也不是“每个进程单独复制的一份业务结构体”。<code>SGP_CACHE</code> 表示此路径期望获得可缓存的文件数据页；具体结果仍由长度、缓存、换出和分配情况决定。[S3]</p>
+<p>随后进入 <code>shmem_get_folio_gfp()</code>。它首先检查文件页索引是否超过 inode 的 <code>i_size</code>，然后尝试：[S3]</p>
+<ol>
+<li><code>filemap_get_entry(inode-&gt;i_mapping, index)</code>：在这个 inode 的页缓存中查找目标索引；</li>
+<li>已有有效 folio：锁定并使用它；</li>
+<li>对应索引为 swap 条目：通过 <code>shmem_swapin_folio()</code> 恢复；</li>
+<li>尚无数据页：通过 <code>shmem_alloc_and_add_folio()</code> 分配 folio 并加入这个 inode 的页缓存。</li>
+</ol>
+<p>分配路径内，<code>shmem_alloc_and_add_folio()</code> 会经过内存页分配及相关记账，随后调用 <code>shmem_add_to_page_cache()</code>。后者将 folio 关联到 <code>inode-&gt;i_mapping</code> 的 <code>i_pages</code> XArray（可按索引存取的内核数据结构）：[S3]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">folio_ref_add(folio, nr);</span><br><span class="line">folio-&gt;mapping = mapping;</span><br><span class="line">folio-&gt;index = index;</span><br></pre></td></tr></table></figure>
+
+<p>函数稍后在 XArray 锁保护下执行 <code>xas_store(&amp;xas, folio)</code>；<code>mapping</code> 即目标 inode 的 <code>i_mapping</code>。这就是共享数据真正被组织起来的地方：<strong>同一个 inode 的同一个页索引对应同一份后备数据，而不是按进程分别创建两份互不相干的内容</strong>。[S3][S5]</p>
+<p>对默认非大页场景，可以把缓存索引理解为：</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">(tmpfs inode, 文件页索引) → inode-&gt;i_mapping-&gt;i_pages[index] → folio</span><br></pre></td></tr></table></figure>
+
+<p>内核还存在透明大页、多页 folio、NUMA、swap、竞态重试和页面回收分支；它们会改变实际分配和访问细节，但不改变“共享文件身份与偏移决定共享数据视图”的核心关系。[S3][S5]</p>
+<h3 id="5-3-从-folio-回到进程页表：finish-fault-与-set-ptes"><a href="#5-3-从-folio-回到进程页表：finish-fault-与-set-ptes" class="headerlink" title="5.3 从 folio 回到进程页表：finish_fault() 与 set_ptes()"></a>5.3 从 folio 回到进程页表：<code>finish_fault()</code> 与 <code>set_ptes()</code></h3><p><code>shmem_fault()</code> 返回后，执行流回到 <code>mm/memory.c::__do_fault()</code>，然后返回先前选择的 <code>do_read_fault()</code> 或 <code>do_shared_fault()</code>；在需要建立普通 PTE 的路径中继续进入 <code>finish_fault()</code>。[S5]</p>
+<p><code>finish_fault()</code> 取得 <code>vmf-&gt;page</code>，准备缺失的页表层级、检查是否已有其他线程处理当前缺页，并调用 <code>set_pte_range()</code>。后者的关键连续片段为：[S5]</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">entry = mk_pte(page, vma-&gt;vm_page_prot);</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> (prefault &amp;&amp; arch_wants_old_prefaulted_pte())</span><br><span class="line">    entry = pte_mkold(entry);</span><br><span class="line"><span class="keyword">else</span></span><br><span class="line">    entry = pte_sw_mkyoung(entry);</span><br></pre></td></tr></table></figure>
+
+<p>它随后依照读写权限和共享属性设置相关 PTE 标志、登记反向映射，最终通过 <code>set_ptes(vma-&gt;vm_mm, addr, vmf-&gt;pte, entry, nr)</code> 将页表项安装到<strong>当前进程的页表</strong>。相应体系结构的 MMU 此后便可依据 PTE 访问数据页，而无需每次都重新调用 <code>shmem_fault()</code>。[S5]</p>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/030f921cf83448f2ad310b8700998534.png" alt="在这里插入图片描述"></p>
+<p>该图展示普通缺页的主体关系，而非所有优化分支的精确执行序列。例如读取已有缓存页可能先尝试 <code>filemap_map_pages()</code> 的 fault-around 预映射；已有 PTE 的后续写保护故障也可能走不同分支。因此不应把图解释成“任何读写都必须重新分配 folio”。[S3][S5]</p>
+<h2 id="6-进程-B-为什么最终访问同一份数据？"><a href="#6-进程-B-为什么最终访问同一份数据？" class="headerlink" title="6. 进程 B 为什么最终访问同一份数据？"></a>6. 进程 B 为什么最终访问同一份数据？</h2><p>前文已经拼出所需的三层关联：[S2][S3][S4][S5]</p>
+<table>
+<thead>
+<tr>
+<th>关联层次</th>
+<th>进程 A</th>
+<th>进程 B</th>
+<th>共享点</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>名称与文件</td>
+<td>独立 <code>shm_open()</code> &#x2F; <code>fd_A</code></td>
+<td>独立 <code>shm_open()</code> &#x2F; <code>fd_B</code></td>
+<td>路径最终解析到同一个 tmpfs inode</td>
+</tr>
+<tr>
+<td>虚拟内存</td>
+<td><code>mm_A</code>、<code>VMA_A</code>、<code>VA_A</code></td>
+<td><code>mm_B</code>、<code>VMA_B</code>、<code>VA_B</code></td>
+<td>VMA 的 <code>vm_file</code> 关联同一 inode</td>
+</tr>
+<tr>
+<td>缺页数据定位</td>
+<td><code>index = pgoff_A + offset_A / PAGE_SIZE</code></td>
+<td><code>index = pgoff_B + offset_B / PAGE_SIZE</code></td>
+<td>同一文件偏移得到同一页索引</td>
+</tr>
+<tr>
+<td>页缓存</td>
+<td><code>inode-&gt;i_mapping-&gt;i_pages[index]</code></td>
+<td>同一个 <code>i_mapping</code> 和 <code>index</code></td>
+<td>同一个驻留 folio</td>
+</tr>
+<tr>
+<td>CPU 地址转换</td>
+<td>A 自己的 PTE</td>
+<td>B 自己的 PTE</td>
+<td>各自 PTE 可以指向同一驻留物理页</td>
+</tr>
+</tbody></table>
+<p>假设进程 A 首先访问对象偏移 0，内核分配了该索引对应的 folio，并把它安装到 A 的页表。进程 B 随后访问同一对象偏移 0，即使 B 的虚拟地址与 A 完全不同，B 的故障处理仍会根据共享 inode 的页缓存定位到<strong>已经存在的那个 folio</strong>，再为 B 安装自己的 PTE。这是跨进程共享的核心机制，并不需要在每次读写时把业务数据经内核复制到另一进程的用户缓冲区。[S3][S5]</p>
+<p>这里要区分“物理页共享”与“物理地址永远固定”。当 folio 在内存中驻留，两个进程可通过不同页表映射访问同一物理数据页；如果发生 swap、页迁移或其他内存管理操作，内核可以调整后备物理页并更新映射关系。因此，共享的是<strong>文件对象及其逻辑数据</strong>，不保证某个物理页框编号永久不变。[S3][S5]</p>
+<p><code>mmap()</code> 和页表机制也不会自动定义“生产者写完一条消息后，消费者应在何时读取”的通信协议。并发访问仍需要按业务要求设计同步手段；本文只聚焦内核为什么能够共享，而不另开锁、内存序和无锁算法专题。[S6]</p>
+<h2 id="7-关闭文件、解除映射、删除名称和重启：不是同一个生命周期"><a href="#7-关闭文件、解除映射、删除名称和重启：不是同一个生命周期" class="headerlink" title="7. 关闭文件、解除映射、删除名称和重启：不是同一个生命周期"></a>7. 关闭文件、解除映射、删除名称和重启：不是同一个生命周期</h2><p>共享内存的资源清理同样分布在不同层次：[S1][S3][S4][S6]</p>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th>主要改变的资源</th>
+<th>对仍在使用的映射的影响</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>close(fd)</code></td>
+<td>当前进程的文件描述符引用</td>
+<td>已成功建立的映射通常仍持有自己的文件引用，可继续访问</td>
+</tr>
+<tr>
+<td><code>munmap(addr, len)</code></td>
+<td>当前进程指定的 VMA 和相应页表映射</td>
+<td>只撤销当前进程所解除的映射区间，不要求其他进程同时解除</td>
+</tr>
+<tr>
+<td><code>shm_unlink(&quot;/demo&quot;)</code></td>
+<td><code>/dev/shm/demo</code> 对应的名称链接</td>
+<td>已打开 fd 或现有映射可继续持有旧对象；之后按原名称重新创建可能得到新对象</td>
+</tr>
+<tr>
+<td>所有引用均释放且名称已删除</td>
+<td>旧 inode 的生命周期终结</td>
+<td>内核可清理对应页缓存、swap 和元数据</td>
+</tr>
+<tr>
+<td>系统重启或 tmpfs 实例被移除</td>
+<td>tmpfs 中的对象生命周期结束</td>
+<td>不能依靠该对象实现断电后的磁盘级持久化</td>
+</tr>
+</tbody></table>
+<p>在 glibc 2.40 中，<code>shm_unlink()</code> 同样由库侧转换名称再执行文件删除；它不是对所有进程映射的强制批量 <code>munmap()</code>。Linux v6.12 的 tmpfs 通过 <code>mm/shmem.c::shmem_unlink()</code> 移除名称链接，并在对象最终回收时通过 <code>shmem_evict_inode()</code> 等逻辑处理页缓存及资源回收。[S1][S3]</p>
+<p>尤其需要区分<strong>进程重启</strong>与<strong>操作系统重启</strong>：前者不必删除已存在的 tmpfs 对象，因此重新打开同一名称有可能看到原有数据；后者不能以 POSIX 共享内存作为可靠的跨重启持久存储。即便两个进程都退出，只要名称和所在 tmpfs 对象仍存在，共享对象通常还可被后续进程打开；这不是“进程留下的堆内存自动不释放”，而是文件系统对象仍然存活。[S6]</p>
+<p>还需考虑一个工程陷阱：若运行期间再次对同一个共享文件执行不受控的 <code>ftruncate()</code>，可能改变对象大小并使已有映射访问失败。<code>shm_open()</code> 的“打开已有对象”和“首次创建后初始化长度”必须在应用协议中明确区分，不能把对象发现等同于自动安全初始化。[S3][S6]</p>
+<h2 id="8-将源码链串成一个完整答案"><a href="#8-将源码链串成一个完整答案" class="headerlink" title="8. 将源码链串成一个完整答案"></a>8. 将源码链串成一个完整答案</h2><p>以“进程 A 创建、进程 B 打开、B 读取 A 写入的数据”为目标，内核实际建立的关系可以归结为以下连续步骤：[S1][S2][S3][S4][S5]</p>
+<ol>
+<li><strong>定位共享身份</strong>：glibc 将 POSIX 名称转换为 <code>/dev/shm</code> 下的路径；<code>openat</code> 经 VFS 定位或创建 tmpfs inode。它完成的是“两个进程访问哪个对象”，不是“访问哪个指针”。</li>
+<li><strong>设置对象范围</strong>：<code>ftruncate</code> 设置 inode 的文件长度 <code>i_size</code>。它保证的是合法的文件范围，不能推断全部物理页已经分配。</li>
+<li><strong>装配虚拟映射</strong>：<code>mmap</code> 通过 fd 获得文件引用、分配当前进程的 VMA，把 <code>shmem_mmap</code> 所提供的 <code>shmem_fault</code> 回调与该 VMA 绑定。每个进程有自己的 VMA 和虚拟地址。</li>
+<li><strong>首次访问触发缺页</strong>：CPU 的 <code>#PF</code> 经过 <code>do_user_addr_fault</code>、<code>handle_mm_fault</code>、<code>do_fault</code> 等路径进入 <code>shmem_fault</code>。内核用 VMA 的文件信息和文件页偏移查找 <code>inode-&gt;i_mapping</code>。</li>
+<li><strong>取得共享数据页</strong>：<code>shmem_get_folio_gfp</code> 在该 inode 的页缓存查找、换入或分配 folio；结果按文件身份与偏移关联，而不是按进程编号关联。</li>
+<li><strong>安装当前进程的页表项</strong>：<code>finish_fault</code> &#x2F; <code>set_ptes</code> 将取得的数据页映射到当前进程的 PTE。另一个进程访问同一文件偏移时，可以为其独立页表映射同一驻留数据页。</li>
+</ol>
+<p>因此，回答“为什么 <code>mapped_region(shm, read_write)</code> 这样一行 C++ 就能够共享内存”时，最准确的内核视角是：<strong>这行代码让 Boost 请求操作系统为某个共享对象建立一个用户态映射；真正完成共享的是名称解析得到同一 inode、VMA 关联同一文件、按 inode 与偏移定位同一页缓存，以及两个进程分别建立指向同一驻留 folio 的页表项。</strong></p>
+<p>上述调用链以 v6.12 的一般路径为准，特定架构、内核配置、进程权限、名称空间、缓存命中及大页优化可能改变部分入口或分支。理解这个边界，比记住某个版本的一串函数名更能解释 Linux 文件映射机制。</p>
+<h2 id="资料来源"><a href="#资料来源" class="headerlink" title="资料来源"></a>资料来源</h2><h3 id="S1-glibc-2-40-源码：POSIX-名称转换与文件打开"><a href="#S1-glibc-2-40-源码：POSIX-名称转换与文件打开" class="headerlink" title="[S1] glibc 2.40 源码：POSIX 名称转换与文件打开"></a>[S1] glibc 2.40 源码：POSIX 名称转换与文件打开</h3><ul>
+<li>版本：<code>glibc-2.40</code>。</li>
+<li>源码：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/bminor/glibc/blob/glibc-2.40/rt/shm_open.c">rt&#x2F;shm_open.c</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/bminor/glibc/blob/glibc-2.40/posix/shm-directory.c">posix&#x2F;shm-directory.c</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/bminor/glibc/blob/glibc-2.40/sysdeps/unix/sysv/linux/open64_nocancel.c">sysdeps&#x2F;unix&#x2F;sysv&#x2F;linux&#x2F;open64_nocancel.c</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/bminor/glibc/blob/glibc-2.40/rt/shm_unlink.c">rt&#x2F;shm_unlink.c</a>。</li>
+<li>使用位置：<code>shm_open()</code> 的真实入口、名称到 <code>/dev/shm</code> 的转换、<code>openat</code> 桥接和删除名称。</li>
+<li>支撑内容：<code>__shm_open()</code>、<code>__shm_get_name()</code>、<code>__open64_nocancel()</code> 的实际行为；本项不是 Linux 内核源码。</li>
+</ul>
+<h3 id="S2-Linux-v6-12-源码：VFS-路径查找与-fd-安装"><a href="#S2-Linux-v6-12-源码：VFS-路径查找与-fd-安装" class="headerlink" title="[S2] Linux v6.12 源码：VFS 路径查找与 fd 安装"></a>[S2] Linux v6.12 源码：VFS 路径查找与 fd 安装</h3><ul>
+<li>版本：主线标签 <code>v6.12</code>。</li>
+<li>源码：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/fs/open.c">fs&#x2F;open.c</a> 的 <code>do_sys_openat2()</code>、<code>do_ftruncate()</code>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/fs/namei.c">fs&#x2F;namei.c</a> 的 <code>do_filp_open()</code>、<code>path_openat()</code>、<code>open_last_lookups()</code>、<code>lookup_open()</code>。</li>
+<li>使用位置：从 <code>openat</code> 到 tmpfs 文件对象、文件描述符与 inode 的关系，以及 <code>ftruncate</code> 的文件系统入口。</li>
+<li>支撑内容：在 <code>lookup_open()</code> 的当前创建分支中直接通过目录 <code>i_op-&gt;create</code> 创建文件。</li>
+</ul>
+<h3 id="S3-Linux-v6-12-源码：tmpfs-shmem-的对象和页缓存"><a href="#S3-Linux-v6-12-源码：tmpfs-shmem-的对象和页缓存" class="headerlink" title="[S3] Linux v6.12 源码：tmpfs &#x2F; shmem 的对象和页缓存"></a>[S3] Linux v6.12 源码：tmpfs &#x2F; shmem 的对象和页缓存</h3><ul>
+<li>版本：主线标签 <code>v6.12</code>。</li>
+<li>源码：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/mm/shmem.c">mm&#x2F;shmem.c</a> 的 <code>shmem_create()</code>、<code>shmem_mknod()</code>、<code>__shmem_get_inode()</code>、<code>shmem_setattr()</code>、<code>shmem_mmap()</code>、<code>shmem_fault()</code>、<code>shmem_get_folio_gfp()</code>、<code>shmem_alloc_and_add_folio()</code>、<code>shmem_add_to_page_cache()</code>、<code>shmem_unlink()</code>、<code>shmem_evict_inode()</code>。</li>
+<li>使用位置：共享对象建立、文件长度、映射回调、folio 获取及资源回收。</li>
+<li>支撑内容：普通 tmpfs inode 的 <code>i_mapping</code> 和 fops 配置，<code>i_pages[index]</code> 的共享身份与页面获取路径。</li>
+</ul>
+<h3 id="S4-Linux-v6-12-源码：mmap-创建-VMA"><a href="#S4-Linux-v6-12-源码：mmap-创建-VMA" class="headerlink" title="[S4] Linux v6.12 源码：mmap() 创建 VMA"></a>[S4] Linux v6.12 源码：<code>mmap()</code> 创建 VMA</h3><ul>
+<li>版本：主线标签 <code>v6.12</code>，x86-64 普通文件映射。</li>
+<li>源码：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/sys_x86_64.c">arch&#x2F;x86&#x2F;kernel&#x2F;sys_x86_64.c</a> 的 <code>SYSCALL_DEFINE6(mmap)</code>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/mm/mmap.c">mm&#x2F;mmap.c</a> 的 <code>ksys_mmap_pgoff()</code>、<code>do_mmap()</code>、<code>__mmap_region()</code>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/mm/util.c">mm&#x2F;util.c</a> 的 <code>vm_mmap_pgoff()</code>。</li>
+<li>使用位置：<code>fd</code> 到 <code>struct file</code>、<code>VMA</code> 创建、<code>mmap_file()</code> 的文件映射回调。</li>
+<li>支撑内容：建立映射时保留文件引用、设置 VMA 的虚拟范围和 <code>vm_ops</code>。</li>
+</ul>
+<h3 id="S5-Linux-v6-12-源码：缺页异常与-PTE-安装"><a href="#S5-Linux-v6-12-源码：缺页异常与-PTE-安装" class="headerlink" title="[S5] Linux v6.12 源码：缺页异常与 PTE 安装"></a>[S5] Linux v6.12 源码：缺页异常与 PTE 安装</h3><ul>
+<li>版本：主线标签 <code>v6.12</code>，x86-64 普通页缺失路径。</li>
+<li>源码：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/arch/x86/mm/fault.c">arch&#x2F;x86&#x2F;mm&#x2F;fault.c</a> 的 <code>do_user_addr_fault()</code>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/mm/memory.c">mm&#x2F;memory.c</a> 的 <code>handle_mm_fault()</code>、<code>__handle_mm_fault()</code>、<code>handle_pte_fault()</code>、<code>do_pte_missing()</code>、<code>do_fault()</code>、<code>__do_fault()</code>、<code>finish_fault()</code>、<code>set_pte_range()</code>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c">mm&#x2F;filemap.c</a> 的 <code>filemap_get_entry()</code>。</li>
+<li>使用位置：VMA 定位、文件偏移计算、<code>vm_ops-&gt;fault</code> 触发、page cache 命中与安装页表项。</li>
+<li>支撑内容：虚拟页故障如何变成 inode 页缓存查找和当前进程 PTE 映射。</li>
+</ul>
+<h3 id="S6-Linux-man-pages：POSIX-共享内存和-tmpfs-的公开语义"><a href="#S6-Linux-man-pages：POSIX-共享内存和-tmpfs-的公开语义" class="headerlink" title="[S6] Linux man-pages：POSIX 共享内存和 tmpfs 的公开语义"></a>[S6] Linux man-pages：POSIX 共享内存和 tmpfs 的公开语义</h3><ul>
+<li>定位：Linux man-pages 的 <code>shm_overview(7)</code>、<code>shm_open(3)</code>、<code>mmap(2)</code> 与 <code>tmpfs(5)</code> 接口文档。</li>
+<li>文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man7/shm_overview.7.html">shm_overview(7)</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man3/shm_open.3.html">shm_open(3)</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man2/mmap.2.html">mmap(2)</a>、<a target="_blank" rel="noopener external nofollow noreferrer" href="https://man7.org/linux/man-pages/man5/tmpfs.5.html">tmpfs(5)</a>。</li>
+<li>使用位置：接口顺序、MAP_SHARED&#x2F;MAP_PRIVATE、权限、对象寿命、tmpfs 的 swap 与 <code>/dev/shm</code>。</li>
+<li>支撑内容：解释用户态 API 的可观察语义；以正文固定的 v6.12 &#x2F; glibc 2.40 源码为实现细节的最终依据。</li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/wdfk-prog">Liya Huang</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://wdfk-prog.space/posts/18fa26c6/">https://wdfk-prog.space/posts/18fa26c6/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="external nofollow noreferrer" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://wdfk-prog.space" target="_blank">wdfk-prog的个人博客</a>！</span></div></div><div class="tag_share"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/linux/">linux</a><a class="post-meta__tags" href="/tags/user/">user</a></div><div class="post-share"><div class="social-share" data-image="/images/covers/04.jpg" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/sharejs/dist/js/social-share.min.js" defer></script></div></div><div class="post-reward"><div class="reward-button"><i class="fas fa-qrcode"></i>赞助</div><div class="reward-main"><ul class="reward-all"><li class="reward-item"><a href="/images/wechat.jpg" target="_blank"><img class="post-qr-code-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/wechat.jpg" alt="微信"/></a><div class="post-qr-code-desc">微信</div></li><li class="reward-item"><a href="/images/alipay.png" target="_blank"><img class="post-qr-code-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/alipay.png" alt="支付寶"/></a><div class="post-qr-code-desc">支付寶</div></li></ul></div></div><nav class="pagination-post" id="pagination"><a class="pagination-related full-width" href="/posts/93076aeb/" title="01-boost-interprocess-shared-memory-and-recovery"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/05.jpg" onerror="onerror=null;src='/images/404.jpg'" alt="cover of next post"><div class="info text-right"><div class="info-1"><div class="info-item-1">下一篇</div><div class="info-item-2">01-boost-interprocess-shared-memory-and-recovery</div></div><div class="info-2"><div class="info-item-1">  Linux 共享内存（一）：从 Boost.Interprocess 的内存映射到进程状态恢复 摘要：解释 Boost.Interprocess 如何通过具名共享内存与地址映射让独立进程交换数据，以及进程结束后为何仍可重新访问旧状态，并以双副本和魔数恢复机制说明实际工程的能力与边界。   @[toc] 共享内存解决的究竟是什么问题？Linux 中的两个独立进程通常各自拥有虚拟地址空间。即使进程 A、B 使用相同的数据结构、定义同名变量，进程 A 对普通全局变量或堆内存的修改也不会自动进入进程 B 的地址空间。在多个进程之间传递测量值、设备状态或运行信息时，必须建立某种进程间通信（Inter-Process Communication，IPC）机制。 共享内存（Shared Memory）是 IPC 的一种实现方式：操作系统把同一个可共享对象的内存区域映射到多个进程各自的虚拟地址空间。进程建立映射后，便可以像操作本地内存一样访问这块区域；对于已建立的映射，普通数据访问不需要每次再执行一次发送或接收系统调用。共享内存解决的是“数据放在哪里、不同进程如何访问同一份数据”，而不是自动...</div></div></div></a></nav><div class="relatedPosts"><div class="headline"><i class="fas fa-thumbs-up fa-fw"></i><span>相关推荐</span></div><div class="relatedPosts-list"><a class="pagination-related" href="/posts/93076aeb/" title="01-boost-interprocess-shared-memory-and-recovery"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/05.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-11-20</div><div class="info-item-2">01-boost-interprocess-shared-memory-and-recovery</div></div><div class="info-2"><div class="info-item-1">  Linux 共享内存（一）：从 Boost.Interprocess 的内存映射到进程状态恢复 摘要：解释 Boost.Interprocess 如何通过具名共享内存与地址映射让独立进程交换数据，以及进程结束后为何仍可重新访问旧状态，并以双副本和魔数恢复机制说明实际工程的能力与边界。   @[toc] 共享内存解决的究竟是什么问题？Linux 中的两个独立进程通常各自拥有虚拟地址空间。即使进程 A、B 使用相同的数据结构、定义同名变量，进程 A 对普通全局变量或堆内存的修改也不会自动进入进程 B 的地址空间。在多个进程之间传递测量值、设备状态或运行信息时，必须建立某种进程间通信（Inter-Process Communication，IPC）机制。 共享内存（Shared Memory）是 IPC 的一种实现方式：操作系统把同一个可共享对象的内存区域映射到多个进程各自的虚拟地址空间。进程建立映射后，便可以像操作本地内存一样访问这块区域；对于已建立的映射，普通数据访问不需要每次再执行一次发送或接收系统调用。共享内存解决的是“数据放在哪里、不同进程如何访问同一份数据”，而不是自动...</div></div></div></a><a class="pagination-related" href="/posts/dd28a911/" title="用 POSIX Signal 唤醒 epoll 事件循环：原理、逐行解析与实践"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/05.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-07-16</div><div class="info-item-2">用 POSIX Signal 唤醒 epoll 事件循环：原理、逐行解析与实践</div></div><div class="info-2"><div class="info-item-1">   用 POSIX Signal 唤醒 epoll 事件循环：原理、逐行解析与实践  本文面向已经掌握 C 语言、线程和文件描述符基础，但对 POSIX Signal 与事件轮询协作机制还不熟悉的开发者。 核心结论：这里的 signal 不是业务数据，也不是 I&#x2F;O 事件本身，而是一个“唤醒通知”。它用于中断阻塞中的 epoll_pwait()，让轮询线程及时重新检查停止标志、任务队列或监听集合。  @[toc] 1. 先建立整体认识一个事件轮询线程通常会长时间阻塞： 1n = epoll_wait(epfd, events, maxevents, -1);  最后一个参数为 -1 时，线程会一直等待，直到某个文件描述符就绪。问题是，另一个线程可能需要它立即醒来，例如：  请求事件循环停止； 投递了新的异步任务； 修改了共享状态； 要求重新计算下一次超时时间； 调整了监听集合，但当前没有就绪事件。  因此，事件循环需要一条独立于普通 I&#x2F;O 的“敲门通道”。这段实现选择 POSIX Signal 作为敲门机制。 123456789控制线程          ...</div></div></div></a><a class="pagination-related" href="/posts/a28edf5f/" title="linux glibc 中 errno 的原理、线程隔离与实现路径"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/07.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-07-16</div><div class="info-item-2">linux glibc 中 errno 的原理、线程隔离与实现路径</div></div><div class="info-2"><div class="info-item-1">  Linux&#x2F;glibc 中 errno 的原理、线程隔离与实现路径@[toc]  本文面向已经接触 C、Linux 系统调用、pthread 或 RTOS，但对错误码如何产生、传递和隔离仍有疑问的开发者。文章从用户态接口、Linux 内核、C 运行库和 RTOS 四个层次，逐步说明 errno 的宏展开、线程局部存储、系统调用错误转换，以及不同操作系统的错误返回模型。  结论先行1errsv = errno;  这行代码不会在执行时向 Linux 内核查询最新错误码。 在 glibc 环境中，errno 通常是一个宏： 1#define errno (*__errno_location())  因此，代码近似展开为： 1errsv = *__errno_location();  __errno_location() 返回当前线程专属的 errno 存储地址，解引用后得到该线程当前保存的错误码。 这个错误码通常已经由下列某一方写入：  glibc 的系统调用包装层； 某个纯用户态库函数； 应用程序自身； 某个将其他错误模型转换为 errno 模型的兼容层。  所以最准...</div></div></div></a><a class="pagination-related" href="/posts/d8c38d13/" title="dmaengine"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/03.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2025-10-21</div><div class="info-item-2">dmaengine</div></div><div class="info-2"><div class="info-item-1">   [toc]  drivers&#x2F;dma&#x2F;dmaengine.hstruct dma_chan &#x2F; struct dma_chan_dev: DMA 通道对象与其 sysfs 设备包装对象的语义建模 struct dma_chan：DMAengine 框架中“可被客户端申请与提交事务”的通道抽象，承载运行期状态（cookie、完成度、客户端引用计数、路由信息等）以及与上层可见性的关联（sysfs&#x2F;debugfs 相关字段）。 struct dma_chan_dev：把通道映射为 Linux 设备模型中的一个 struct device，用于 sysfs 节点呈现与生命周期管理；同时保存 dma_chan * 的反向指针（也就是你前面讨论的 chan-&gt;dev-&gt;chan 这一条关键可见性路径）。  这两个结构体之所以分开，是因为 DMAengine 需要同时满足：  运行期快速访问与调度（dma_chan） 设备模型可见性、热插拔&#x2F;解绑生命周期、sysfs 目录树一致性（dma_chan_dev + struct d...</div></div></div></a><a class="pagination-related" href="/posts/dd631879/" title="kallsyms"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/07.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2025-10-06</div><div class="info-item-2">kallsyms</div></div><div class="info-2"><div class="info-item-1">   [TOC] linux-gnu&#x2F;bits&#x2F;getopt_ext.h getopt_long: GNU 命令行长选项解析接口本代码片段是一个 C 语言头文件（getopt_ext.h，通常被 getopt.h 包含），它定义了 GNU C 库中用于解析命令行参数的 getopt_long 函数及其核心数据结构 struct option。其主要功能是为命令行程序提供一个强大且灵活的机制，使其能够支持并解析长格式的选项（例如，--all-symbols），而不仅仅是传统的单字母短格式选项（如 -a）。 实现原理分析此机制的核心是通过一个描述符结构体数组，将命令行中的字符串与程序内部的变量和行为进行声明式映射。  选项描述符 (struct option): 这是整个机制的核心数据结构。开发者需要创建一个 struct option 类型的数组，数组中的每一个元素都完整地描述了一个长选项：  const char *name: 定义了长选项的名称，即 -- 后面的字符串，例如 &quot;all-symbols&quot;。 int has_arg: 指定该选...</div></div></div></a><a class="pagination-related" href="/posts/c674e474/" title="init"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/02.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2025-10-03</div><div class="info-item-2">init</div></div><div class="info-2"><div class="info-item-1">  [TOC]  init&#x2F;init_task.c 内核线程的一个核心特征是：它们没有自己独立的用户地址空间。它们只在内核空间运行，而内核地址空间是所有进程共享的。因此，内核线程不需要一个属于自己的内存描述符 struct mm_struct，所以它们的 task-&gt;mm 指针通常是 NULL  init_task 就是大名鼎鼎的 PID 0 进程，也常被称为 swapper 进程。从它的标志位 .flags &#x3D; PF_KTHREAD 可以看出，它是一个内核线程。  init_task 的调度策略(policy)是 SCHED_NORMAL，这意味着它是一个普通的分时调度任务，而不是实时任务。但是初始化阶段调用了init_idle()，使得它的sched_class 是 SCHED_IDLE，这样它就可以作为 CPU 的空闲任务运行。但是fork出来的其他进程继承的还是 SCHED_NORMAL 策略。  进程的“始祖”：init_task 是系统中所有进程的祖先。在系统启动后，它会创建第一个内核线程 kernel_init（它最终会成为 PID 1 的...</div></div></div></a></div></div><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div id="gitalk-container"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="card-widget card-info text-center"><div class="avatar-img"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/avatar.png" onerror="this.onerror=null;this.src='/images/friend_404.gif'" alt="avatar"/></div><div class="author-info-name">Liya Huang</div><div class="author-info-description">WORK-LIFE BALANCE</div><div class="site-data"><a href="/archives/"><div class="headline">文章</div><div class="length-num">683</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">67</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">72</div></a></div><a id="card-info-btn" target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/wdfk-prog"><i class="fab fa-github"></i><span>Follow Me</span></a><div class="card-info-social-icons"><a class="social-icon" href="https://github.com/wdfk-prog" rel="external nofollow noreferrer" target="_blank" title="GitHub"><i class="fab fa-github" style="color: #181717;"></i></a><a class="social-icon" href="https://wdfk-prog.blog.csdn.net/" rel="external nofollow noreferrer" target="_blank" title="CSDN"><i class="fas fa-blog" style="color: #FC5531;"></i></a><a class="social-icon" href="mailto:1425075683@qq.com" rel="external nofollow noreferrer" target="_blank" title="E-mail"><i class="fas fa-envelope" style="color: #4A4A4A;"></i></a><a class="social-icon" href="/images/wechat-qrcode.jpg" target="_blank" title="微信公众号"><i class="fab fa-weixin" style="color: #07C160;"></i></a><a class="social-icon" href="/atom.xml" target="_blank" title="RSS"><i class="fas fa-rss" style="color: #EE802F;"></i></a></div></div><div class="card-widget card-announcement"><div class="item-headline"><i class="fas fa-bullhorn fa-shake"></i><span>公告</span></div><div class="announcement_content">欢迎光临！有任何问题或想法，欢迎在文章下留言交流，或者通过 <a href='/about/'>关于页面</a> 联系我。</div></div><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>目录</span><span class="toc-percentage"></span></div><div class="toc-content is-expand"><ol class="toc"><li class="toc-item toc-level-1"><a class="toc-link" href="#Linux-%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%EF%BC%88%E4%BA%8C%EF%BC%89%EF%BC%9A%E4%BB%8E-shm-open-%E5%88%B0%E7%BC%BA%E9%A1%B5%E5%BC%82%E5%B8%B8%EF%BC%8C%E5%86%85%E6%A0%B8%E5%A6%82%E4%BD%95%E8%AE%A9%E4%B8%A4%E4%B8%AA%E8%BF%9B%E7%A8%8B%E8%AE%BF%E9%97%AE%E5%90%8C%E4%B8%80%E4%BB%BD%E6%95%B0%E6%8D%AE"><span class="toc-number">1.</span> <span class="toc-text">Linux 共享内存（二）：从 shm_open 到缺页异常，内核如何让两个进程访问同一份数据</span></a><ol class="toc-child"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-shm-open-%E9%A6%96%E5%85%88%E8%BF%9B%E5%85%A5%E5%93%AA%E9%87%8C%EF%BC%9Aglibc-%E6%8A%8A%E5%90%8D%E7%A7%B0%E5%8F%98%E6%88%90%E6%96%87%E4%BB%B6%E8%B7%AF%E5%BE%84"><span class="toc-number">1.1.</span> <span class="toc-text">1. shm_open() 首先进入哪里：glibc 把名称变成文件路径</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-openat-%E5%A6%82%E4%BD%95%E6%89%BE%E5%88%B0%E5%90%8C%E4%B8%80%E4%B8%AA%E5%AF%B9%E8%B1%A1%EF%BC%9AVFS%E3%80%81dentry-%E5%92%8C-tmpfs-inode"><span class="toc-number">1.2.</span> <span class="toc-text">2. openat() 如何找到同一个对象：VFS、dentry 和 tmpfs inode</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-ftruncate-%E8%AE%BE%E7%BD%AE%E7%9A%84%E6%98%AF%E5%AF%B9%E8%B1%A1%E9%95%BF%E5%BA%A6%EF%BC%8C%E5%B9%B6%E9%9D%9E%E7%AB%8B%E5%8D%B3%E5%88%86%E9%85%8D%E5%85%A8%E9%83%A8%E7%89%A9%E7%90%86%E9%A1%B5"><span class="toc-number">1.3.</span> <span class="toc-text">3. ftruncate() 设置的是对象长度，并非立即分配全部物理页</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-mmap-%E4%B8%BA%E4%BB%80%E4%B9%88%E8%83%BD%E5%A4%9F%E8%BF%94%E5%9B%9E%E4%B8%80%E4%B8%AA%E5%8F%AF%E7%94%A8%E5%9C%B0%E5%9D%80%EF%BC%9A%E5%85%88%E5%BB%BA%E7%AB%8B-VMA%EF%BC%8C%E5%86%8D%E7%BB%91%E5%AE%9A%E5%9B%9E%E8%B0%83"><span class="toc-number">1.4.</span> <span class="toc-text">4. mmap() 为什么能够返回一个可用地址：先建立 VMA，再绑定回调</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-x86-64-%E7%9A%84%E7%B3%BB%E7%BB%9F%E8%B0%83%E7%94%A8%E5%85%A5%E5%8F%A3"><span class="toc-number">1.4.1.</span> <span class="toc-text">4.1 x86-64 的系统调用入口</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-mmap-region-%E5%88%9B%E5%BB%BA-VMA%EF%BC%8C%E4%B8%8D%E6%98%AF%E7%9B%B4%E6%8E%A5%E7%BB%99%E7%94%A8%E6%88%B7%E8%BF%94%E5%9B%9E%E7%89%A9%E7%90%86%E5%9C%B0%E5%9D%80"><span class="toc-number">1.4.2.</span> <span class="toc-text">4.2 mmap_region() 创建 VMA，不是直接给用户返回物理地址</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%AC%AC%E4%B8%80%E6%AC%A1%E7%9C%9F%E6%AD%A3%E8%AE%BF%E9%97%AE%EF%BC%9A%E7%BC%BA%E9%A1%B5%E5%BC%82%E5%B8%B8%E5%A6%82%E4%BD%95%E6%89%BE%E5%88%B0%E6%88%96%E5%88%9B%E5%BB%BA%E5%85%B1%E4%BA%AB%E6%95%B0%E6%8D%AE%E9%A1%B5"><span class="toc-number">1.5.</span> <span class="toc-text">5. 第一次真正访问：缺页异常如何找到或创建共享数据页</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%BB%8E-CPU-%E7%9A%84-PF-%E5%88%B0-do-fault"><span class="toc-number">1.5.1.</span> <span class="toc-text">5.1 从 CPU 的 #PF 到 do_fault()</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-shmem-fault-%E5%A6%82%E4%BD%95%E8%BF%9E%E6%8E%A5-inode-%E4%B8%8E-folio"><span class="toc-number">1.5.2.</span> <span class="toc-text">5.2 shmem_fault() 如何连接 inode 与 folio</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E4%BB%8E-folio-%E5%9B%9E%E5%88%B0%E8%BF%9B%E7%A8%8B%E9%A1%B5%E8%A1%A8%EF%BC%9Afinish-fault-%E4%B8%8E-set-ptes"><span class="toc-number">1.5.3.</span> <span class="toc-text">5.3 从 folio 回到进程页表：finish_fault() 与 set_ptes()</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E8%BF%9B%E7%A8%8B-B-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%80%E7%BB%88%E8%AE%BF%E9%97%AE%E5%90%8C%E4%B8%80%E4%BB%BD%E6%95%B0%E6%8D%AE%EF%BC%9F"><span class="toc-number">1.6.</span> <span class="toc-text">6. 进程 B 为什么最终访问同一份数据？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%85%B3%E9%97%AD%E6%96%87%E4%BB%B6%E3%80%81%E8%A7%A3%E9%99%A4%E6%98%A0%E5%B0%84%E3%80%81%E5%88%A0%E9%99%A4%E5%90%8D%E7%A7%B0%E5%92%8C%E9%87%8D%E5%90%AF%EF%BC%9A%E4%B8%8D%E6%98%AF%E5%90%8C%E4%B8%80%E4%B8%AA%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F"><span class="toc-number">1.7.</span> <span class="toc-text">7. 关闭文件、解除映射、删除名称和重启：不是同一个生命周期</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E5%B0%86%E6%BA%90%E7%A0%81%E9%93%BE%E4%B8%B2%E6%88%90%E4%B8%80%E4%B8%AA%E5%AE%8C%E6%95%B4%E7%AD%94%E6%A1%88"><span class="toc-number">1.8.</span> <span class="toc-text">8. 将源码链串成一个完整答案</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%B5%84%E6%96%99%E6%9D%A5%E6%BA%90"><span class="toc-number">1.9.</span> <span class="toc-text">资料来源</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#S1-glibc-2-40-%E6%BA%90%E7%A0%81%EF%BC%9APOSIX-%E5%90%8D%E7%A7%B0%E8%BD%AC%E6%8D%A2%E4%B8%8E%E6%96%87%E4%BB%B6%E6%89%93%E5%BC%80"><span class="toc-number">1.9.1.</span> <span class="toc-text">[S1] glibc 2.40 源码：POSIX 名称转换与文件打开</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S2-Linux-v6-12-%E6%BA%90%E7%A0%81%EF%BC%9AVFS-%E8%B7%AF%E5%BE%84%E6%9F%A5%E6%89%BE%E4%B8%8E-fd-%E5%AE%89%E8%A3%85"><span class="toc-number">1.9.2.</span> <span class="toc-text">[S2] Linux v6.12 源码：VFS 路径查找与 fd 安装</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S3-Linux-v6-12-%E6%BA%90%E7%A0%81%EF%BC%9Atmpfs-shmem-%E7%9A%84%E5%AF%B9%E8%B1%A1%E5%92%8C%E9%A1%B5%E7%BC%93%E5%AD%98"><span class="toc-number">1.9.3.</span> <span class="toc-text">[S3] Linux v6.12 源码：tmpfs &#x2F; shmem 的对象和页缓存</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S4-Linux-v6-12-%E6%BA%90%E7%A0%81%EF%BC%9Ammap-%E5%88%9B%E5%BB%BA-VMA"><span class="toc-number">1.9.4.</span> <span class="toc-text">[S4] Linux v6.12 源码：mmap() 创建 VMA</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S5-Linux-v6-12-%E6%BA%90%E7%A0%81%EF%BC%9A%E7%BC%BA%E9%A1%B5%E5%BC%82%E5%B8%B8%E4%B8%8E-PTE-%E5%AE%89%E8%A3%85"><span class="toc-number">1.9.5.</span> <span class="toc-text">[S5] Linux v6.12 源码：缺页异常与 PTE 安装</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S6-Linux-man-pages%EF%BC%9APOSIX-%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%E5%92%8C-tmpfs-%E7%9A%84%E5%85%AC%E5%BC%80%E8%AF%AD%E4%B9%89"><span class="toc-number">1.9.6.</span> <span class="toc-text">[S6] Linux man-pages：POSIX 共享内存和 tmpfs 的公开语义</span></a></li></ol></li></ol></li></ol></div></div><div class="card-widget card-recent-post"><div class="item-headline"><i class="fas fa-history"></i><span>最新文章</span></div><div class="aside-list"><div class="aside-list-item"><a class="thumbnail" href="/posts/18fa26c6/" title="02-linux-shared-memory-kernel-internals"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/04.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="02-linux-shared-memory-kernel-internals"/></a><div class="content"><a class="title" href="/posts/18fa26c6/" title="02-linux-shared-memory-kernel-internals">02-linux-shared-memory-kernel-internals</a><time datetime="2026-11-20T09:13:53.420Z" title="更新于 2026-11-20 17:13:53">2026-11-20</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/93076aeb/" title="01-boost-interprocess-shared-memory-and-recovery"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/05.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="01-boost-interprocess-shared-memory-and-recovery"/></a><div class="content"><a class="title" href="/posts/93076aeb/" title="01-boost-interprocess-shared-memory-and-recovery">01-boost-interprocess-shared-memory-and-recovery</a><time datetime="2026-11-20T06:58:38.028Z" title="更新于 2026-11-20 14:58:38">2026-11-20</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/9d24c928/" title="rtthread_infrared_framework_refactor_master"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/02.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="rtthread_infrared_framework_refactor_master"/></a><div class="content"><a class="title" href="/posts/9d24c928/" title="rtthread_infrared_framework_refactor_master">rtthread_infrared_framework_refactor_master</a><time datetime="2026-11-15T10:34:43.048Z" title="更新于 2026-11-15 18:34:43">2026-11-15</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/d00a2358/" title="rtthread_ws2812b_refactor_pr5_article"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/03.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="rtthread_ws2812b_refactor_pr5_article"/></a><div class="content"><a class="title" href="/posts/d00a2358/" title="rtthread_ws2812b_refactor_pr5_article">rtthread_ws2812b_refactor_pr5_article</a><time datetime="2026-11-15T07:23:15.018Z" title="更新于 2026-11-15 15:23:15">2026-11-15</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/a310659c/" title="rtthread_can_framework_refactor_pr12054"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/01.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="rtthread_can_framework_refactor_pr12054"/></a><div class="content"><a class="title" href="/posts/a310659c/" title="rtthread_can_framework_refactor_pr12054">rtthread_can_framework_refactor_pr12054</a><time datetime="2026-11-15T07:04:21.874Z" title="更新于 2026-11-15 15:04:21">2026-11-15</time></div></div></div></div></div></div></main><footer id="footer" style="background-image: url(/images/covers/04.jpg);"><div class="footer-flex"><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">文档</div><div class="footer-flex-content"><a href="/categories/linux/" target="_blank" title="🚀 linux">🚀 linux</a><a href="/categories/rt-thread/" target="_blank" title="📑 rt-thread">📑 rt-thread</a><a href="/categories/uboot/" target="_blank" title="📌 uboot">📌 uboot</a><a href="/categories/LoraWan/" target="_blank" title="⚔️ LoraWan">⚔️ LoraWan</a><a href="/categories/hpatch/" target="_blank" title="❓ hpatch">❓ hpatch</a><a href="/categories/git/" target="_blank" title="⚡️ git">⚡️ git</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">其他</div><div class="footer-flex-content"><a href="/gallery/" target="_blank" title="图库">图库</a><a href="/messageboard/" target="_blank" title="留言板">留言板</a><a href="/shuoshuo/" target="_blank" title="说说">说说</a><a href="/link/" target="_blank" title="示例">示例</a><a href="/link/" target="_blank" title="友链">友链</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">框架</div><div class="footer-flex-content"><a href="https://hexo.io/zh-cn/" rel="external nofollow noreferrer" target="_blank" title="Hexo">Hexo</a><a href="https://butterfly.js.org/" rel="external nofollow noreferrer" target="_blank" title="Butterfly">Butterfly</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">贊助</div><div class="footer-flex-content"><div><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/alipay.png" alt='wdfk_prog' width='100px' height='100px'></div></div></div></div></div><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2025 - 2026 By Liya Huang</span><span class="framework-info"><span class="footer-separator">|</span><span>框架 </span><a target="_blank" rel="noopener external nofollow noreferrer" href="https://hexo.io">Hexo 8.0.0</a><span class="footer-separator">|</span><span>主题 </span><a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/jerryc127/hexo-theme-butterfly">Butterfly 5.5.1</a></span></div><div class="footer_custom_text">你好，欢迎来到我的 <a href="/about/">数字花园</a>!</div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" title="目录"><i class="fas fa-list-ul"></i></button><button id="chat-btn" type="button" title="聊天" style="display:none"><i class="fas fa-message"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js"></script><script src="/js/main.js"></script><script src="https://cdn.jsdelivr.net/npm/@fancyapps/ui/dist/fancybox/fancybox.umd.min.js"></script><script src="https://cdn.jsdelivr.net/npm/instant.page/instantpage.min.js" type="module"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload/dist/lazyload.iife.min.js"></script><script src="https://cdn.jsdelivr.net/npm/node-snackbar/dist/snackbar.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const applyThemeDefaultsConfig = theme => {
+    if (theme === 'dark-mode') {
+      Chart.defaults.color = "rgba(255, 255, 255, 0.8)"
+      Chart.defaults.borderColor = "rgba(255, 255, 255, 0.2)"
+      Chart.defaults.scale.ticks.backdropColor = "transparent"
+    } else {
+      Chart.defaults.color = "rgba(0, 0, 0, 0.8)"
+      Chart.defaults.borderColor = "rgba(0, 0, 0, 0.1)"
+      Chart.defaults.scale.ticks.backdropColor = "transparent"
+    }
+  }
+
+  // Recursively traverse the config object and automatically apply theme-specific color schemes
+  const applyThemeConfig = (obj, theme) => {
+    if (typeof obj !== 'object' || obj === null) return
+
+    Object.keys(obj).forEach(key => {
+      const value = obj[key]
+      // If the property is an object and has theme-specific options, apply them
+      if (typeof value === 'object' && value !== null) {
+        if (value[theme]) {
+          obj[key] = value[theme] // Apply the value for the current theme
+        } else {
+          // Recursively process child objects
+          applyThemeConfig(value, theme)
+        }
+      }
+    })
+  }
+
+  const runChartJS = ele => {
+    window.loadChartJS = true
+
+    Array.from(ele).forEach((item, index) => {
+      const chartSrc = item.firstElementChild
+      const chartID = item.getAttribute('data-chartjs-id') || ('chartjs-' + index) // Use custom ID or default ID
+      const width = item.getAttribute('data-width')
+      const existingCanvas = document.getElementById(chartID)
+
+      // If a canvas already exists, remove it to avoid rendering duplicates
+      if (existingCanvas) {
+          existingCanvas.parentNode.remove()
+      }
+
+      const chartDefinition = chartSrc.textContent
+      const canvas = document.createElement('canvas')
+      canvas.id = chartID
+
+      const div = document.createElement('div')
+      div.className = 'chartjs-wrap'
+
+      if (width) {
+        div.style.width = width
+      }
+
+      div.appendChild(canvas)
+      chartSrc.insertAdjacentElement('afterend', div)
+
+      const ctx = document.getElementById(chartID).getContext('2d')
+
+      const config = JSON.parse(chartDefinition)
+
+      const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark-mode' : 'light-mode'
+
+      // Set default styles (initial setup)
+      applyThemeDefaultsConfig(theme)
+
+      // Automatically traverse the config and apply dual-mode color schemes
+      applyThemeConfig(config, theme)
+
+      new Chart(ctx, config)
+    })
+  }
+
+  const loadChartJS = () => {
+    const chartJSEle = document.querySelectorAll('#article-container .chartjs-container')
+    if (chartJSEle.length === 0) return
+
+    window.loadChartJS ? runChartJS(chartJSEle) : btf.getScript('https://cdn.jsdelivr.net/npm/chart.js/dist/chart.umd.min.js').then(() => runChartJS(chartJSEle))
+  }
+
+  // Listen for theme change events
+  btf.addGlobalFn('themeChange', loadChartJS, 'chartjs')
+  btf.addGlobalFn('encrypt', loadChartJS, 'chartjs')
+
+  window.pjax ? loadChartJS() : document.addEventListener('DOMContentLoaded', loadChartJS)
+})()</script><script>(() => {
+  const abcjsInit = () => {
+    const abcjsFn = () => {
+      setTimeout(() => {
+        const sheets = document.querySelectorAll(".abc-music-sheet")
+        for (let i = 0; i < sheets.length; i++) {
+          const ele = sheets[i]
+          if (ele.children.length > 0) continue
+
+          // Parse parameters from data-params attribute
+          let params = {}
+          const dp = ele.getAttribute("data-params")
+          if (dp) {
+            try {
+              params = JSON.parse(dp)
+            } catch (e) {
+              console.error("Failed to parse data-params:", e)
+            }
+          }
+
+          // Merge parsed parameters with the responsive option
+          // Ensures params content appears before responsive
+          const options = { ...params, responsive: "resize" }
+
+          // Render the music score using ABCJS.renderAbc
+          ABCJS.renderAbc(ele, ele.innerHTML, options)
+        }
+      }, 100)
+    }
+
+    if (typeof ABCJS === "object") {
+      abcjsFn()
+    } else {
+      btf.getScript("https://cdn.jsdelivr.net/npm/abcjs/dist/abcjs-basic-min.min.js").then(abcjsFn)
+    }
+  }
+
+  if (window.pjax) {
+    abcjsInit()
+  } else {
+    window.addEventListener("load", abcjsInit)
+  }
+
+  btf.addGlobalFn("encrypt", abcjsInit, "abcjs")
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const commentCount = n => {
+    const isCommentCount = document.querySelector('#post-meta .gitalk-comment-count')
+    if (isCommentCount) {
+      isCommentCount.textContent= n
+    }
+  }
+
+  const initGitalk = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyGitalk = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const gitalk = new Gitalk({
+      clientID: 'Ov23livBmwx65h3XIdfT',
+      clientSecret: '9f23bdaa2ea11322f9f405d77bcdc27166077a7d',
+      repo: 'wdfk-prog.github.io',
+      owner: 'wdfk-prog',
+      admin: ['wdfk-prog'],
+      updateCountCallback: commentCount,
+      ...option,
+      id: isShuoshuo ? path : (option && option.id) || '4b2b27cad04de54b5396a6d48aaef0c1'
+    })
+
+    gitalk.render('gitalk-container')
+  }
+
+  const loadGitalk = async(el, path) => {
+    if (typeof Gitalk === 'function') initGitalk(el, path)
+    else {
+      await btf.getCSS('https://cdn.jsdelivr.net/npm/gitalk/dist/gitalk.min.css')
+      await btf.getScript('https://cdn.jsdelivr.net/npm/gitalk/dist/gitalk.min.js')
+      initGitalk(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Gitalk' === 'Gitalk'
+      ? window.shuoshuoComment = { loadComment: loadGitalk }
+      : window.loadOtherComment = loadGitalk
+    return
+  }
+
+  if ('Gitalk' === 'Gitalk' || !false) {
+    if (false) btf.loadComment(document.getElementById('gitalk-container'), loadGitalk)
+    else loadGitalk()
+  } else {
+    window.loadOtherComment = loadGitalk
+  }
+})()</script></div><script>window.newestComments = {
+  changeContent: content => {
+    if (content === '') return content
+
+    content = content.replace(/<img.*?src="(.*?)"?[^\>]+>/ig, '[图片]') // replace image link
+    content = content.replace(/<a[^>]+?href=["']?([^"']+)["']?[^>]*>([^<]+)<\/a>/gi, '[链接]') // replace url
+    content = content.replace(/<pre><code>.*?<\/pre>/gi, '[代码]') // replace code
+    content = content.replace(/<code>.*?<\/code>/gi, '[代码]') // replace code
+    content = content.replace(/<[^>]+>/g, "") // remove html tag
+
+    if (content.length > 150) {
+      content = content.substring(0, 150) + '...'
+    }
+    return content
+  },
+
+  generateHtml: (array, ele) => {
+    let result = ''
+
+    if (array.length) {
+      for (let i = 0; i < array.length; i++) {
+        result += '<div class="aside-list-item">'
+
+        if (true && array[i].avatar) {
+          const imgAttr = 'data-lazy-src'
+          const lazyloadNative = ''
+          result += `<a href="${array[i].url}" class="thumbnail"><img ${imgAttr}="${array[i].avatar}" alt="${array[i].nick}" ${lazyloadNative}></a>`
+        }
+
+        result += `<div class="content">
+        <a class="comment" href="${array[i].url}" title="${array[i].content}">${array[i].content}</a>
+        <div class="name"><span>${array[i].nick} / </span><time datetime="${array[i].date}">${btf.diffDate(array[i].date, true)}</time></div>
+        </div></div>`
+      }
+    } else {
+      result += '暂无评论'
+    }
+
+    ele.innerHTML = result
+    window.lazyLoadInstance && window.lazyLoadInstance.update()
+    window.pjax && window.pjax.refresh(ele)
+  },
+
+  newestCommentInit: (name, getComment) => {
+    const $dom = document.querySelector('#card-newest-comments .aside-list')
+    if ($dom) {
+      const data = btf.saveToLocal.get(name)
+      if (data) {
+        newestComments.generateHtml(JSON.parse(data), $dom)
+      } else {
+        getComment($dom)
+      }
+    }
+  },
+
+  run: (name, getComment) => {
+    newestComments.newestCommentInit(name, getComment)
+    btf.addGlobalFn('pjaxComplete', () => newestComments.newestCommentInit(name, getComment), name)
+  }
+}</script><script>window.addEventListener('load', () => {
+  const keyName = 'github-newest-comments'
+  const { changeContent, generateHtml, run } = window.newestComments
+
+  const findTrueUrl = (array, ele) => {
+    Promise.all(array.map(item =>
+      fetch(item.url).then(resp => resp.json()).then(data => {
+        let urlArray = data.body ? data.body.match(/(https?:\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})([\/\w \.-]*)*\/?/ig) : []
+        if (!Array.isArray(urlArray) || urlArray.length === 0) {
+          urlArray = [`${data.html_url}`]
+        }
+        if (data.user.login === 'utterances-bot') {
+          return urlArray.pop()
+        } else {
+          return urlArray.shift()
+        }
+      })
+    )).then(res => {
+        array = array.map((i,index)=> {
+          return {
+            ...i,
+            url: res[index]
+          }
+        })
+
+        btf.saveToLocal.set(keyName, JSON.stringify(array), 10/(60*24))
+        generateHtml(array, ele)
+    });
+  }
+
+  const getComment = ele => {
+    fetch('https://api.github.com/repos/wdfk-prog/wdfk-prog.github.io/issues/comments?sort=updated&direction=desc&per_page=6&page=1',{
+      "headers": {
+        Accept: 'application/vnd.github.v3.html+json'
+      }
+    })
+      .then(response => response.json())
+      .then(data => {
+        const githubArray = data.map(item => {
+          return {
+            'avatar': item.user.avatar_url,
+            'content': changeContent(item.body_html || item.body),
+            'nick': item.user.login,
+            'url': item.issue_url,
+            'date': item.updated_at
+          }
+        })
+        findTrueUrl(githubArray, ele)
+      }).catch(e => {
+        console.error(e)
+        ele.textContent= "无法获取评论，请确认相关配置是否正确"
+      })
+  }
+  run(keyName, getComment)
+})</script><div class="aplayer no-destroy" data-id="60198" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="false" data-volume="0.5"></div><script>
+  var titleTime, OriginTitile = document.title;
+  document.addEventListener("visibilitychange", function() {
+    if (document.hidden) {
+      titleTime = setTimeout(function() {
+        document.title = "w(ﾟДﾟ)w 不要走！再看看嘛！";
+      }, 300);
+    } else {
+      document.title = "♪(^∇^*)欢迎回来！" + OriginTitile;
+      titleTime = setTimeout(function() {
+        document.title = OriginTitile;
+      }, 2000);
+    }
+  });
+</script>
+<script id="canvas_nest" defer="defer" color="0,0,255" opacity="0.7" zIndex="-1" count="99" mobile="false" src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/canvas-nest.min.js"></script><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/activate-power-mode.min.js"></script><script>POWERMODE.colorful = true;
+POWERMODE.shake = true;
+POWERMODE.mobile = false;
+document.body.addEventListener('input', POWERMODE);
+</script><script id="click-heart" src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/click-heart.min.js" async="async" mobile="false"></script><script>(() => {
+  window.ChatraID = '5cPWcnA8HKGzg5hoc'
+  window.Chatra = window.Chatra || function() {
+    (window.Chatra.q = window.Chatra.q || []).push(arguments)
+  }
+
+  btf.getScript('https://call.chatra.io/chatra.js').then(() => {
+    const isChatBtn = true
+    const isChatHideShow = true
+
+    if (isChatBtn) {
+      const close = () => {
+        Chatra('minimizeWidget')
+        Chatra('hide')
+      }
+
+      const open = () => {
+        Chatra('openChat', true)
+        Chatra('show')
+      }
+
+      window.ChatraSetup = { startHidden: true }
+    
+      window.chatBtnFn = () => document.getElementById('chatra').classList.contains('chatra--expanded') ? close() : open()
+
+      document.getElementById('chat-btn').style.display = 'block'
+    } else if (isChatHideShow) {
+      window.chatBtn = {
+        hide: () => Chatra('hide'),
+        show: () => Chatra('show')
+      }
+    }
+  })
+})()</script><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.js"></script><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/metingjs/dist/Meting.min.js"></script><script>(() => {
+  const destroyAplayer = () => {
+    if (window.aplayers) {
+      for (let i = 0; i < window.aplayers.length; i++) {
+        if (!window.aplayers[i].options.fixed) {
+          window.aplayers[i].destroy()
+        }
+      }
+    }
+  }
+
+  const runMetingJS = () => {
+    typeof loadMeting === 'function' && document.getElementsByClassName('aplayer').length && loadMeting()
+  }
+
+  btf.addGlobalFn('pjaxSend', destroyAplayer, 'destroyAplayer')
+  btf.addGlobalFn('pjaxComplete', loadMeting, 'runMetingJS')
+})()</script><script src="https://cdn.jsdelivr.net/npm/pjax/pjax.min.js"></script><script>(() => {
+  const pjaxSelectors = ["head > title","#config-diff","#body-wrap","#rightside-config-hide","#rightside-config-show",".js-pjax"]
+
+  window.pjax = new Pjax({
+    elements: 'a:not([target="_blank"])',
+    selectors: pjaxSelectors,
+    cacheBust: false,
+    analytics: true,
+    scrollRestoration: false
+  })
+
+  const triggerPjaxFn = (val) => {
+    if (!val) return
+    Object.values(val).forEach(fn => {
+      try {
+        fn()
+      } catch (err) {
+        console.debug('Pjax callback failed:', err)
+      }
+    })
+  }
+
+  document.addEventListener('pjax:send', () => {
+    // removeEventListener
+    btf.removeGlobalFnEvent('pjaxSendOnce')
+    btf.removeGlobalFnEvent('themeChange')
+
+    // reset readmode
+    const $bodyClassList = document.body.classList
+    if ($bodyClassList.contains('read-mode')) $bodyClassList.remove('read-mode')
+
+    triggerPjaxFn(window.globalFn.pjaxSend)
+  })
+
+  document.addEventListener('pjax:complete', () => {
+    btf.removeGlobalFnEvent('pjaxCompleteOnce')
+    document.querySelectorAll('script[data-pjax]').forEach(item => {
+      const newScript = document.createElement('script')
+      const content = item.text || item.textContent || item.innerHTML || ""
+      Array.from(item.attributes).forEach(attr => newScript.setAttribute(attr.name, attr.value))
+      newScript.appendChild(document.createTextNode(content))
+      item.parentNode.replaceChild(newScript, item)
+    })
+
+    triggerPjaxFn(window.globalFn.pjaxComplete)
+  })
+
+  document.addEventListener('pjax:error', e => {
+    if (e.request.status === 404) {
+      const usePjax = true
+      true
+        ? (usePjax ? pjax.loadUrl('/404.html') : window.location.href = '/404.html')
+        : window.location.href = e.request.responseURL
+    }
+  })
+})()</script><script async data-pjax src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章" type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js"></script></div><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-MF3J339H" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript></div><script src="/live2dw/lib/L2Dwidget.min.js?094cbace49a39548bed64abff5988b05"></script><script>L2Dwidget.init({"pluginRootPath":"live2dw/","pluginJsPath":"lib/","pluginModelPath":"assets/","tagMode":false,"debug":false,"model":{"jsonPath":"/live2dw/assets/hijiki.model.json"},"display":{"position":"right","width":150,"height":300},"mobile":{"show":false},"react":{"opacity":0.7},"log":false});</script><script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const heatmapChartDom = document.getElementById('heatmapChart');
+                if(heatmapChartDom){
+                    const heatmapChart = echarts.init(heatmapChartDom, 'dark');
+                    const cellSize = [18, 18];
+                    
+                    const groupByYear = (data) => {
+                        const result = {};
+                        data.forEach(([date, value]) => {
+                            const [year] = date.split('-').map(Number);
+                            if (!result[year]) {
+                                result[year] = [];
+                            }
+                            result[year].push([date, value]);
+                        });
+                        return result;
+                    };
+                    
+                    const groupedData = groupByYear([["2025-10-03",397],["2025-10-04",4],["2025-10-06",8],["2025-10-07",8],["2025-10-10",3],["2025-10-14",1],["2025-10-15",4],["2025-10-16",1],["2025-10-18",1],["2025-10-21",6],["2025-10-22",1],["2025-10-23",1],["2025-10-24",1],["2025-10-25",1],["2025-11-01",10],["2025-11-02",2],["2025-11-11",2],["2025-11-14",1],["2025-11-17",1],["2025-12-18",2],["2025-12-29",2],["2025-12-30",1],["2025-12-31",1],["2026-01-07",1],["2026-01-08",1],["2026-01-12",3],["2026-01-16",2],["2026-01-18",2],["2026-01-24",1],["2026-02-01",2],["2026-02-10",2],["2026-02-11",1],["2026-02-12",1],["2026-02-13",3],["2026-03-02",1],["2026-03-11",1],["2026-03-12",1],["2026-03-13",1],["2026-03-17",1],["2026-03-19",2],["2026-03-21",1],["2026-03-30",1],["2026-04-01",1],["2026-04-05",1],["2026-04-07",1],["2026-04-25",2],["2026-05-07",1],["2026-05-20",1],["2026-06-17",2],["2026-06-23",1],["2026-06-24",1],["2026-06-25",4],["2026-06-26",1],["2026-06-28",8],["2026-06-29",2],["2026-06-30",2],["2026-07-04",1],["2026-07-06",2],["2026-07-07",1],["2026-07-10",2],["2026-07-13",3],["2026-07-14",1],["2026-07-15",3],["2026-07-16",2],["2026-07-21",3],["2026-07-22",1],["2026-07-24",2],["2026-07-25",2],["2026-07-27",2],["2026-07-28",4],["2026-07-29",5],["2026-07-30",2],["2026-07-31",12],["2026-08-01",2],["2026-08-03",4],["2026-08-28",2],["2026-09-01",1],["2026-09-03",4],["2026-09-04",5],["2026-09-11",2],["2026-09-14",1],["2026-09-15",3],["2026-09-16",9],["2026-09-17",2],["2026-09-18",4],["2026-09-19",6],["2026-09-29",18],["2026-10-03",49],["2026-10-18",1],["2026-11-15",5],["2026-11-20",2]]);
+                    const years = Object.keys(groupedData).reverse();
+                    
+                    var initYear = parseInt(heatmapChartDom.getAttribute('year')) || new Date().getFullYear();
+                    const minYear = years[years.length - 1];
+                    const maxYear = years[0];
+                    if (initYear < minYear || initYear > maxYear) {
+                        initYear = maxYear;
+                    }
+                    console.log('[hexo-graph]generateHeatmapChart|initYear:', initYear, 'minYear:', minYear, 'maxYear:', maxYear);
+                    
+                    heatmapChart.setOption({
+                        grid: {},
+                        tooltip: { 
+                            position: 'top', 
+                            formatter: params => `${params.value[0]}: ${params.value[1]} Articles` 
+                        },
+                        calendar: { 
+                            top: '10%',
+                            left: 'left', 
+                            right: '8%',
+                            range: initYear,
+                            cellSize: cellSize, 
+                            splitLine: { lineStyle: { color: '#E0E0E0', width: 1 } }, 
+                            itemStyle: { borderWidth: 1, borderColor: '#E0E0E0' }, 
+                            dayLabel: { show: false },
+                            monthLabel: { show: true },
+                            yearLabel: { show: false },
+                        },
+                        visualMap: { 
+                            show: true,
+                            right: '8%',
+                            bottom: '5%',
+                            type: 'piecewise',
+                            orient: 'horizontal',
+                            text: ['More', 'Less'],
+                            min: 0,
+                            max: Math.max(...groupedData[initYear].map(item => item[1])),
+                            inRange: { color: ["#ACE7AE","#69C16D","#549F57"] }
+                        },
+                        legend: {
+                            type: 'scroll',
+                            icon: 'none',
+                            data: years,
+                            orient: 'vertical',
+                            top: '5%',
+                            right: 'right',
+                            itemWidth: 20,
+                            itemHeight: 20,
+                            itemGap: 10,
+                            pageIconSize: 10,
+                            pageTextStyle: { fontSize: 14 },
+                            selectedMode: 'single',
+                        },
+                        series: years.map(year => ({
+                            type: 'heatmap',
+                            coordinateSystem: 'calendar',
+                            data: groupedData[year],
+                            name: year,
+                            emphasis: {
+                                disabled: true,
+                            },
+                            silent: year !== initYear,
+                        })),
+                    });
+                    
+                    // init selected year
+                    heatmapChart.dispatchAction({
+                        type: 'legendSelect',
+                        name: initYear,
+                    });
+                    
+                    heatmapChart.on('legendselectchanged', function(params) {
+                        console.log('[hexo-graph]generateHeatmapChart|legendselectchanged:', params);
+                        const selectedYear = Object.keys(params.selected).find(key => params.selected[key]);
+                        if (selectedYear && groupedData[selectedYear]) {
+                            heatmapChart.setOption({
+                                calendar: {
+                                    range: selectedYear,
+                                },
+                                visualMap: {
+                                    max: Math.max(...groupedData[selectedYear].map(item => item[1])),
+                                },
+                                series: years.map(year => ({
+                                    type: 'heatmap',
+                                    coordinateSystem: 'calendar',
+                                    data: groupedData[year],
+                                    name: year,
+                                    emphasis: {
+                                        disabled: true,
+                                    },
+                                    silent: year !== selectedYear,
+                                })),
+                            });
+                        }
+                    });
+                    
+                    heatmapChart.on('click', function (params) {
+                        if (params.componentType === 'series') {
+                            const [year, month] = params.value[0].split('-');
+                            window.location.href = '/archives/' + year + '/' + month;
+                        }
+                    });
+                }
+            });
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const monthlyChartDom = document.getElementById('monthlyChart');
+                if(monthlyChartDom){
+                    const monthlyChart = echarts.init(monthlyChartDom, 'dark');
+                    monthlyChart.setOption({
+                        xAxis: { 
+                            type: 'category', 
+                            data: ["2025-10","2025-11","2025-12","2026-01","2026-02","2026-03","2026-04","2026-05","2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"], 
+                            axisLabel: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        },
+                        yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#ccc' } } },
+                        series: [{
+                            name: 'Articles',
+                            type: 'line',
+                            data: [437,16,6,10,9,9,5,2,21,48,8,55,50,7],
+                            smooth: true,
+                            lineStyle: { color: '#5470C6', width: 2 },
+                            itemStyle: { color: '#5470C6' },
+                            areaStyle: { color: 'rgba(84, 112, 198, 0.4)' },
+                            symbolSize: 10,
+                            label: {
+                                show: true,
+                                position: 'top',
+                                formatter: params => params.value,
+                                fontSize: 14,
+                                color: '#000',
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            }
+                        }]
+                    });
+
+                    monthlyChart.on('click', function (params) {
+                        const [year, month] = params.name.split('-');
+                        window.location.href = '/archives/' + year + '/' + month;
+                    });
+                }
+            })
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const tagsChartDom = document.getElementById('tagsChart');
+                if(tagsChartDom){
+                    const tagsChart = echarts.init(tagsChartDom, 'dark');
+                    tagsChart.setOption({
+                        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+                        series: [{
+                            type: 'pie',
+                            radius: '60%',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":64},{"name":"drivers","value":59},{"name":"rt-thread","value":51},{"name":"LWIP","value":49},{"name":"u-boot分类","value":44},{"name":"canopen","value":43}],
+                            label: {
+                                position: 'outside',
+                                formatter: '{b} {c} ({d}%)',
+                                fontSize: 14,
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            },
+                            color: ["#5470C6","#91CC75","#FAC858","#EE6666","#73C0DE","#3BA272","#FC8452","#9A60B4"],
+                            labelLine: { show: true }
+                        }],
+                        legend: {
+                            bottom: '0',
+                            left: 'center',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":64},{"name":"drivers","value":59},{"name":"rt-thread","value":51},{"name":"LWIP","value":49},{"name":"u-boot分类","value":44},{"name":"canopen","value":43}].map(tag => tag.name),
+                            textStyle: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        }
+                    });
+
+                    tagsChart.on('click', function (params) {
+                        window.location.href = '/tags/' + params.name;
+                    });
+                }
+            })
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const categoriesChartDom = document.getElementById('categoriesChart');
+                if(categoriesChartDom){
+                    const categoriesChart = echarts.init(categoriesChartDom, 'dark');
+                    categoriesChart.setOption({
+                        xAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#ccc' } } },
+                        yAxis: { 
+                            type: 'category', 
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":63},{"name":"drivers","value":60},{"name":"rt-thread","value":51}].map(category => category.name).reverse(), 
+                            axisLabel: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        },
+                        series: [{
+                            name: 'Category Count',
+                            type: 'bar',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":63},{"name":"drivers","value":60},{"name":"rt-thread","value":51}].map(category => category.value).reverse(),
+                            label: {
+                                show: true,
+                                position: 'right',
+                                formatter: params => params.value,
+                                fontSize: 14,
+                                color: '#000',
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            },
+                            itemStyle: {
+                                color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                                    { offset: 0, color: '#91CC75' },
+                                    { offset: 1, color: '#73C0DE' }
+                                ])
+                            }
+                        }]
+                    });
+
+                    categoriesChart.on('click', function (params) {
+                        window.location.href = '/categories/' + params.name;
+                    });
+                }
+            });
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const categoriesTreeChartDom = document.getElementById('categoriesTreeChart');
+                if(categoriesTreeChartDom){
+                    const treeChart = echarts.init(categoriesTreeChartDom, 'dark');
+                    treeChart.setOption({
+                        title: {
+                            text: '操作提示：单击展开分类，双击进入具体分类页面',
+                            textStyle: {
+                                fontSize: 12,
+                                color: '#999',
+                                fontWeight: 'normal'
+                            },
+                            bottom: 0,
+                            left: 'center'
+                        },
+                        tooltip: {
+                            trigger: 'item',
+                            triggerOn: 'mousemove'
+                        },
+                        series: [{
+                            type: 'tree',
+                            data: [{"name":"Categories","children":[{"name":"uboot","children":[{"name":"other","children":[],"count":12,"path":"uboot/other"},{"name":"子目录","children":[],"count":10,"path":"uboot/子目录"},{"name":"u-boot分类","children":[{"name":"arch","children":[{"name":"arm","children":[],"count":2,"path":"uboot/u-boot分类/arch/arm"}],"count":3,"path":"uboot/u-boot分类/arch"},{"name":"boot","children":[],"count":4,"path":"uboot/u-boot分类/boot"},{"name":"api","children":[],"count":1,"path":"uboot/u-boot分类/api"},{"name":"cmd","children":[],"count":1,"path":"uboot/u-boot分类/cmd"},{"name":"include","children":[],"count":3,"path":"uboot/u-boot分类/include"},{"name":"fdt","children":[],"count":1,"path":"uboot/u-boot分类/fdt"},{"name":"common","children":[],"count":10,"path":"uboot/u-boot分类/common"},{"name":"env","children":[],"count":1,"path":"uboot/u-boot分类/env"},{"name":"dm","children":[],"count":15,"path":"uboot/u-boot分类/dm"},{"name":"lib","children":[],"count":4,"path":"uboot/u-boot分类/lib"},{"name":"test","children":[],"count":1,"path":"uboot/u-boot分类/test"}],"count":44,"path":"uboot/u-boot分类"}],"count":69,"path":"uboot"},{"name":"linux","children":[{"name":"user","children":[],"count":4,"path":"linux/user"},{"name":"drivers","children":[{"name":"hid","children":[],"count":1,"path":"linux/drivers/hid"},{"name":"mmc","children":[],"count":4,"path":"linux/drivers/mmc"},{"name":"I2C","children":[],"count":4,"path":"linux/drivers/I2C"},{"name":"input","children":[],"count":2,"path":"linux/drivers/input"},{"name":"base","children":[],"count":16,"path":"linux/drivers/base"},{"name":"tty","children":[],"count":5,"path":"linux/drivers/tty"},{"name":"dma","children":[],"count":6,"path":"linux/drivers/dma"},{"name":"gpio","children":[],"count":2,"path":"linux/drivers/gpio"},{"name":"bus","children":[],"count":2,"path":"linux/drivers/bus"},{"name":"clk","children":[],"count":2,"path":"linux/drivers/clk"}],"count":60,"path":"linux/drivers"},{"name":"lib","children":[],"count":25,"path":"linux/lib"},{"name":"kernel","children":[{"name":"irq","children":[],"count":6,"path":"linux/kernel/irq"},{"name":"time","children":[],"count":10,"path":"linux/kernel/time"},{"name":"lock","children":[],"count":7,"path":"linux/kernel/lock"},{"name":"rcu","children":[],"count":3,"path":"linux/kernel/rcu"},{"name":"sched","children":[],"count":7,"path":"linux/kernel/sched"}],"count":63,"path":"linux/kernel"},{"name":"block","children":[],"count":12,"path":"linux/block"},{"name":"fs","children":[],"count":37,"path":"linux/fs"},{"name":"mm","children":[],"count":19,"path":"linux/mm"},{"name":"other","children":[],"count":17,"path":"linux/other"},{"name":"scripts","children":[],"count":2,"path":"linux/scripts"},{"name":"security","children":[],"count":1,"path":"linux/security"},{"name":"include","children":[],"count":10,"path":"linux/include"},{"name":"arch","children":[{"name":"arm","children":[],"count":10,"path":"linux/arch/arm"}],"count":10,"path":"linux/arch"}],"count":267,"path":"linux"},{"name":"rt-thread","children":[{"name":"其他资料","children":[{"name":"fatfs","children":[],"count":1,"path":"rt-thread/其他资料/fatfs"}],"count":1,"path":"rt-thread/其他资料"}],"count":51,"path":"rt-thread"},{"name":"WIFI-Direct","children":[],"count":18,"path":"WIFI-Direct"},{"name":"ROS","children":[],"count":20,"path":"ROS"},{"name":"LWIP","children":[],"count":49,"path":"LWIP"},{"name":"VSCode","children":[],"count":5,"path":"VSCode"},{"name":"MCU","children":[],"count":44,"path":"MCU"},{"name":"虚拟机","children":[],"count":5,"path":"虚拟机"},{"name":"杂谈","children":[],"count":25,"path":"杂谈"},{"name":"docker","children":[],"count":10,"path":"docker"},{"name":"git","children":[],"count":14,"path":"git"},{"name":"canopen","children":[],"count":43,"path":"canopen"},{"name":"hpatch","children":[{"name":"SA-IS","children":[],"count":1,"path":"hpatch/SA-IS"},{"name":"libdivsufsort","children":[],"count":3,"path":"hpatch/libdivsufsort"}],"count":10,"path":"hpatch"},{"name":"嵌入式面试真题","children":[],"count":18,"path":"嵌入式面试真题"},{"name":"过滤算法","children":[],"count":3,"path":"过滤算法"},{"name":"低功耗管理","children":[],"count":2,"path":"低功耗管理"},{"name":"LoraWan","children":[{"name":"LoRaWAN标准","children":[{"name":"LoRaWAN-Specification_ZH_CN","children":[{"name":"LoRaWAN-Specification_ZH_CN-190102","children":[{"name":"chapter","children":[],"count":20,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN/LoRaWAN-Specification_ZH_CN-190102/chapter"}],"count":22,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN/LoRaWAN-Specification_ZH_CN-190102"}],"count":22,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN"}],"count":22,"path":"LoraWan/LoRaWAN标准"}],"count":23,"path":"LoraWan"},{"name":"freertos","children":[],"count":1,"path":"freertos"},{"name":"other","children":[],"count":1,"path":"other"},{"name":"tmc5160","children":[],"count":1,"path":"tmc5160"}],"count":0,"path":""}],
+                            initialTreeDepth: -1,
+                            top: '5%',
+                            bottom: '10%',
+                            left: '0%',
+                            right: '0%',
+                            symbolSize: 15,
+                            layout: 'orthogonal',
+                            orient: 'TB',
+                            itemStyle: {
+                                color: '#91CC75',
+                                borderColor: '#73C0DE'
+                            },
+                            label: {
+                                position: 'bottom',
+                                verticalAlign: 'middle',
+                                align: 'center',
+                                fontSize: 14,
+                                distance: 28,
+                                formatter: function(params) {
+                                    return params.data.name + (params.data.count ? ' (' + params.data.count + ')' : '');
+                                }
+                            },
+                            leaves: {
+                                label: {
+                                    position: 'top',
+                                    verticalAlign: 'middle',
+                                    align: 'center'
+                                }
+                            },
+                            emphasis: {
+                                focus: 'descendant'
+                            },
+                            expandAndCollapse: true
+                        }]
+                    });
+
+                    treeChart.on('dblclick', function (params) {
+                        if (params.data && params.data.path) {
+                            window.location.href = '/categories/' + params.data.path;
+                        }
+                    });
+                }
+            });
+        </script>
+    
+    </body></html>
