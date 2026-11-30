@@ -1,0 +1,1437 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>wifi-direct-go-channel-selection | wdfk-prog的个人博客</title><meta name="author" content="Liya Huang"><meta name="copyright" content="Liya Huang"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="Wi-Fi Direct 真机实践：如何为 GO 选择更合适的信道？ 摘要：对比 Linux ACS、LBPm 与 Cisco DCA 的选频思想，结合 Wi-Fi Direct 自主 GO 的建组约束，介绍候选过滤、Survey 忙时、RSSI 和频谱重叠驱动的分层选频及降级机制。   @[toc]Wi-Fi Direct（Wi-Fi P2P，点对点无线连接）允许设备不依赖外部无线路由器建立">
+<meta property="og:type" content="article">
+<meta property="og:title" content="wifi-direct-go-channel-selection">
+<meta property="og:url" content="https://wdfk-prog.space/posts/65f45df5/index.html">
+<meta property="og:site_name" content="wdfk-prog的个人博客">
+<meta property="og:description" content="Wi-Fi Direct 真机实践：如何为 GO 选择更合适的信道？ 摘要：对比 Linux ACS、LBPm 与 Cisco DCA 的选频思想，结合 Wi-Fi Direct 自主 GO 的建组约束，介绍候选过滤、Survey 忙时、RSSI 和频谱重叠驱动的分层选频及降级机制。   @[toc]Wi-Fi Direct（Wi-Fi P2P，点对点无线连接）允许设备不依赖外部无线路由器建立">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://wdfk-prog.space/images/covers/04.jpg">
+<meta property="article:published_time" content="2026-11-30T02:26:53.000Z">
+<meta property="article:modified_time" content="2026-11-30T02:26:59.813Z">
+<meta property="article:author" content="Liya Huang">
+<meta property="article:tag" content="WIFI-Direct">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://wdfk-prog.space/images/covers/04.jpg"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "wifi-direct-go-channel-selection",
+  "url": "https://wdfk-prog.space/posts/65f45df5/",
+  "image": "https://wdfk-prog.space/images/covers/04.jpg",
+  "datePublished": "2026-11-30T02:26:53.000Z",
+  "dateModified": "2026-11-30T02:26:59.813Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Liya Huang",
+      "url": "https://github.com/wdfk-prog"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/images/favicon.png"><link rel="canonical" href="https://wdfk-prog.space/posts/65f45df5/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="preconnect" href="//www.google-analytics.com" crossorigin=""/><link rel="preconnect" href="//hm.baidu.com"/><link rel="preconnect" href="//static.cloudflareinsights.com"/><link rel="preconnect" href="//www.clarity.ms"/><link rel="preconnect" href="//busuanzi.ibruce.info"/><meta name="google-site-verification" content="xxxxxx"/><meta name="baidu-site-verification" content="xxxxxxx"/><link rel="stylesheet" href="/css/index.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free/css/all.min.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/node-snackbar/dist/snackbar.min.css" media="print" onload="this.media='all'"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fancyapps/ui/dist/fancybox/fancybox.min.css" media="print" onload="this.media='all'"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!true && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0d0d0d')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#ffffff')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script async="async" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script><script>(adsbygoogle = window.adsbygoogle || []).push({
+  google_ad_client: 'ca-pub-3978542742563797',
+  enable_page_level_ads: 'true'
+});</script><script>var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?3c49dd4913ab43efb1bfc8d12b1cded9";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+btf.addGlobalFn('pjaxComplete', () => {
+  _hmt.push(['_trackPageview',window.location.pathname])
+}, 'baidu_analytics')
+</script><script async="async" src="https://www.googletagmanager.com/gtag/js?id=G-PF2CVP2PL4"></script><script>window.dataLayer = window.dataLayer || []
+function gtag(){dataLayer.push(arguments)}
+gtag('js', new Date())
+gtag('config', 'G-PF2CVP2PL4')
+btf.addGlobalFn('pjaxComplete', () => {
+  gtag('config', 'G-PF2CVP2PL4', {'page_path': window.location.pathname})
+}, 'google_analytics')
+</script><script defer="defer" data-pjax="data-pjax" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon="{&quot;token&quot;: &quot;17ff914b5e28493597b7dc19f3356022&quot;}"></script><script>(function(c,l,a,r,i,t,y){
+    c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+    t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+    y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+})(window, document, "clarity", "script", "tkaenn1tjv");
+</script><script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+"https://www.googletagmanager.com/gtm.js?id="+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-MF3J339H');
+btf.addGlobalFn('pjaxComplete', () => {
+  dataLayer.push({'event': 'pjaxComplete', 'page_title': document.title, 'page_location': location.href, 'page_path': window.location.pathname})
+}, 'google_tag_manager')</script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.json","preload":false,"top_n_per_article":1,"unescape":false,"pagination":{"enable":false,"hitsPerPage":8},"languages":{"hits_empty":"未找到符合您查询的内容：${query}","hits_stats":"共找到 ${hits} 篇文章"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":400,"highlightFullpage":true,"highlightMacStyle":true},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: true,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'fancybox',
+  Snackbar: {"chs_to_cht":"已切换为繁体中文","cht_to_chs":"已切换为简体中文","day_to_night":"已切换为深色模式","night_to_day":"已切换为浅色模式","bgLight":"#49b1f5","bgDark":"#1f1f1f","position":"bottom-left"},
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: true,
+  percent: {
+    toc: true,
+    rightside: true,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'wifi-direct-go-channel-selection',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><meta name="generator" content="Hexo 8.0.0"><link rel="alternate" href="/atom.xml" title="wdfk-prog的个人博客" type="application/atom+xml">
+</head><body><div id="loading-box"><div class="loading-left-bg"></div><div class="loading-right-bg"></div><div class="spinner-box"><div class="configure-border-1"><div class="configure-core"></div></div><div class="configure-border-2"><div class="configure-core"></div></div><div class="loading-word">加载中...</div></div></div><script>(()=>{
+  const $loadingBox = document.getElementById('loading-box')
+  const $body = document.body
+  const preloader = {
+    endLoading: () => {
+      if ($loadingBox.classList.contains('loaded')) return
+      $body.style.overflow = ''
+      $loadingBox.classList.add('loaded')
+    },
+    initLoading: () => {
+      $body.style.overflow = 'hidden'
+      $loadingBox.classList.remove('loaded')
+    }
+  }
+
+  preloader.initLoading()
+
+  if (document.readyState === 'complete') {
+    preloader.endLoading()
+  } else {
+    window.addEventListener('load', preloader.endLoading)
+    document.addEventListener('DOMContentLoaded', preloader.endLoading)
+    // Add timeout protection: force end after 7 seconds
+    setTimeout(preloader.endLoading, 7000)
+  }
+
+  if (true) {
+    btf.addGlobalFn('pjaxSend', preloader.initLoading, 'preloader_init')
+    btf.addGlobalFn('pjaxComplete', preloader.endLoading, 'preloader_end')
+  }
+})()</script><div id="web_bg" style="background-image: url(/images/subtle-texture.png);"></div><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus"><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/avatar.png" onerror="this.onerror=null;this.src='/images/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">文章</div><div class="length-num">690</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">68</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">73</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><span class="site-page group"><i class="fa-fw fas fa-book-open"></i><span> 页面</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></li><li><a class="site-page child" href="/gallery/"><i class="fa-fw fas fa-images"></i><span> 图库</span></a></li><li><a class="site-page child" href="/shuoshuo/"><i class="fa-fw fas fa-quote-left"></i><span> 说说</span></a></li><li><a class="site-page child" href="/link/"><i class="fa-fw fas fa-link"></i><span> 示例</span></a></li></ul></div><div class="menus_item"><span class="site-page group hide"><i class="fa-fw fas fa-list"></i><span> 清单</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/music/"><i class="fa-fw fas fa-music"></i><span> 音乐</span></a></li><li><a class="site-page child" href="/movies/"><i class="fa-fw fas fa-video"></i><span> 电影</span></a></li><li><a class="site-page child" href="/books/"><i class="fa-fw fas fa-book"></i><span> 书籍</span></a></li><li><a class="site-page child" href="/games/"><i class="fa-fw fas fa-gamepad"></i><span> 游戏</span></a></li><li><a class="site-page child" href="/songs/"><i class="fa-fw fas fa-music"></i><span> 歌曲</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-comments"></i><span> 留言板</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-heart"></i><span> 关于</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header" style="background-image: url(/images/covers/04.jpg);"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img class="site-icon" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/my-logo.png" alt="Logo"><span class="site-name">wdfk-prog的个人博客</span></a><a class="nav-page-title" href="/"><span class="site-name">wifi-direct-go-channel-selection</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  返回首页</span></span></a></span><div id="menus"><div id="search-button"><span class="site-page social-icon search"><i class="fas fa-search fa-fw"></i><span> 搜索</span></span></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><span class="site-page group"><i class="fa-fw fas fa-book-open"></i><span> 页面</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></li><li><a class="site-page child" href="/gallery/"><i class="fa-fw fas fa-images"></i><span> 图库</span></a></li><li><a class="site-page child" href="/shuoshuo/"><i class="fa-fw fas fa-quote-left"></i><span> 说说</span></a></li><li><a class="site-page child" href="/link/"><i class="fa-fw fas fa-link"></i><span> 示例</span></a></li></ul></div><div class="menus_item"><span class="site-page group hide"><i class="fa-fw fas fa-list"></i><span> 清单</span><i class="fas fa-chevron-down"></i></span><ul class="menus_item_child"><li><a class="site-page child" href="/music/"><i class="fa-fw fas fa-music"></i><span> 音乐</span></a></li><li><a class="site-page child" href="/movies/"><i class="fa-fw fas fa-video"></i><span> 电影</span></a></li><li><a class="site-page child" href="/books/"><i class="fa-fw fas fa-book"></i><span> 书籍</span></a></li><li><a class="site-page child" href="/games/"><i class="fa-fw fas fa-gamepad"></i><span> 游戏</span></a></li><li><a class="site-page child" href="/songs/"><i class="fa-fw fas fa-music"></i><span> 歌曲</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-comments"></i><span> 留言板</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-heart"></i><span> 关于</span></a></div></div><div id="toggle-menu"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></div></div></nav><div id="post-info"><h1 class="post-title">wifi-direct-go-channel-selection<a class="post-edit-link" href="null_posts/WIFI-Direct/wifi-direct-go-channel-selection.md" title="编辑" target="_blank"><i class="fas fa-pencil-alt"></i></a></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">发表于</span><time class="post-meta-date-created" datetime="2026-11-30T02:26:53.000Z" title="发表于 2026-11-30 10:26:53">2026-11-30</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">更新于</span><time class="post-meta-date-updated" datetime="2026-11-30T02:26:59.813Z" title="更新于 2026-11-30 10:26:59">2026-11-30</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/WIFI-Direct/">WIFI-Direct</a></span></div><div class="meta-secondline"><span class="post-meta-separator">|</span><span class="post-meta-wordcount"><i class="far fa-file-word fa-fw post-meta-icon"></i><span class="post-meta-label">总字数:</span><span class="word-count">8.5k</span><span class="post-meta-separator">|</span><i class="far fa-clock fa-fw post-meta-icon"></i><span class="post-meta-label">阅读时长:</span><span>28分钟</span></span><span class="post-meta-separator">|</span><span class="post-meta-pv-cv" id="" data-flag-title=""><i class="far fa-eye fa-fw post-meta-icon"></i><span class="post-meta-label">浏览量:</span><span id="busuanzi_value_page_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></span><span class="post-meta-separator">|</span><span class="post-meta-commentcount"><i class="far fa-comments fa-fw post-meta-icon"></i><span class="post-meta-label">评论数:</span><a href="/posts/65f45df5/#post-comment"><span class="gitalk-comment-count"><i class="fa-solid fa-spinner fa-spin"></i></span></a></span></div></div></div></header><main class="layout" id="content-inner"><div id="post"><article class="container post-content" id="article-container"><div id="post-outdate-notice" data="{&quot;limitDay&quot;:365,&quot;messagePrev&quot;:&quot;已经过了&quot;,&quot;messageNext&quot;:&quot;自上次更新以来，文章的内容可能已经过时&quot;,&quot;postUpdate&quot;:&quot;2026-11-30 10:26:59&quot;}" hidden></div><meta name="referrer" content="no-referrer" />
+
+<h1 id="Wi-Fi-Direct-真机实践：如何为-GO-选择更合适的信道？"><a href="#Wi-Fi-Direct-真机实践：如何为-GO-选择更合适的信道？" class="headerlink" title="Wi-Fi Direct 真机实践：如何为 GO 选择更合适的信道？"></a>Wi-Fi Direct 真机实践：如何为 GO 选择更合适的信道？</h1><blockquote>
+<p>摘要：对比 Linux ACS、LBPm 与 Cisco DCA 的选频思想，结合 Wi-Fi Direct 自主 GO 的建组约束，介绍候选过滤、Survey 忙时、RSSI 和频谱重叠驱动的分层选频及降级机制。</p>
+</blockquote>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/04eab2bfe99d4def8072e41da54b4c99.png" alt="在这里插入图片描述"></p>
+<p>@[toc]<br>Wi-Fi Direct（Wi-Fi P2P，点对点无线连接）允许设备不依赖外部无线路由器建立无线网络。自主 GO（Autonomous Group Owner，主动创建组的设备）先选择工作信道并建立 Group，Client（客户端）随后发现该网络并加入。选频决定的是无线网络建立时所使用的频率，而不是 Client 的发现扫描范围。</p>
+<p>上一篇介绍了无线信道质量的观测方法。本篇进一步讨论如何使用这些观测结果作出选频决策：首先保证信道能够合法使用，再从可比较的观测中寻找相对空闲、干扰较少的候选信道。</p>
+<h2 id="1-自主-GO-的选频方式"><a href="#1-自主-GO-的选频方式" class="headerlink" title="1. 自主 GO 的选频方式"></a>1. 自主 GO 的选频方式</h2><h3 id="1-1-WPA-原生选频与指定频率"><a href="#1-1-WPA-原生选频与指定频率" class="headerlink" title="1.1 WPA 原生选频与指定频率"></a>1.1 WPA 原生选频与指定频率</h3><p>Linux 下，<code>wpa_supplicant</code> 提供 Wi-Fi Direct 控制接口，可以通过 <code>P2P_GROUP_ADD</code> 主动建立 GO，而不必先与指定 Client 协商角色。[S1]</p>
+<p>在支持 P2P 的无线设备上，且没有正在进行的冲突无线操作或已有 Group 时，可以通过 <code>wpa_cli</code> 向实际的 P2P 控制接口发送建组命令。以下假设控制接口名为 <code>p2p-dev-wlan0</code>；具体名称需按设备的控制 socket 确认。</p>
+<figure class="highlight sh"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 不指定频率，交由 WPA 原生策略决定</span></span><br><span class="line">wpa_cli -i p2p-dev-wlan0 p2p_group_add</span><br></pre></td></tr></table></figure>
+
+<p>也可以指定 GO 的主信道频率，单位为 MHz：</p>
+<figure class="highlight sh"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 指定 CH36（5180 MHz）；仅在设备支持且当地监管条件允许时使用</span></span><br><span class="line">wpa_cli -i p2p-dev-wlan0 p2p_group_add freq=5180</span><br></pre></td></tr></table></figure>
+
+<p>这两条命令是可替换的建组方式，不应对同一个仍在运行的 GO 连续执行。<code>freq</code> 参数表示请求的工作频率，不是请求扫描频率列表，也不等于指定信道带宽。指定频率并不会绕过驱动、固件及内核的最终校验。</p>
+<h3 id="1-2-基于环境观测的自动选频"><a href="#1-2-基于环境观测的自动选频" class="headerlink" title="1.2 基于环境观测的自动选频"></a>1.2 基于环境观测的自动选频</h3><p>在原生建组接口之上，可以实现 ACS（Automatic Channel Selection，自动信道选择）策略：在创建 GO 之前扫描无线环境，根据有效的信道统计和周围网络信息计算推荐频率，再携带该频率发起建组。[S2]</p>
+<table>
+<thead>
+<tr>
+<th>策略</th>
+<th>建组前的操作</th>
+<th>主要特点</th>
+<th>适用条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>WPA 原生选频</td>
+<td>直接建组，不额外发起应用层环境扫描</td>
+<td>实现简单，频率由 WPA 及驱动决定</td>
+<td>无需特定选频策略，或环境观测不足</td>
+</tr>
+<tr>
+<td>固定频率</td>
+<td>检查指定频率的使用资格，再建组</td>
+<td>便于控制变量和固定部署</td>
+<td>已确认工作频率、双方能力及监管条件</td>
+</tr>
+<tr>
+<td>环境扫描选频</td>
+<td>扫描、过滤、比较、推荐频率后建组</td>
+<td>能根据当前环境调整初始工作信道</td>
+<td>有足够的扫描时间与可靠观测数据</td>
+</tr>
+</tbody></table>
+<p>环境扫描选频不是 IEEE 802.11 或 Wi-Fi Direct 规定的唯一算法。本篇采用一种可实现的分层策略，便于理解忙时和 BSS 数据如何协同使用；它也不等同于 hostapd 内置 ACS 的干扰因子公式。</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">flowchart TD</span><br><span class="line">    A[&quot;读取本地频率能力&quot;] --&gt; B[&quot;过滤不可用的 GO 候选&quot;]</span><br><span class="line">    B --&gt; C[&quot;扫描并收集环境观测&quot;]</span><br><span class="line">    C --&gt; D[&quot;比较有效候选的质量指标&quot;]</span><br><span class="line">    D --&gt; E[&quot;推荐频率或选择原生降级&quot;]</span><br><span class="line">    E --&gt; F[&quot;提交 P2P_GROUP_ADD&quot;]</span><br></pre></td></tr></table></figure>
+
+<p>选频发生在初次建组之前。运行中主动切换频率需要另外考虑成员连接、信道切换公告及设备并发能力，不能简单重复执行建组命令。</p>
+<h3 id="1-3-典型自动信道选择算法"><a href="#1-3-典型自动信道选择算法" class="headerlink" title="1.3 典型自动信道选择算法"></a>1.3 典型自动信道选择算法</h3><p>不同选频方案的主要差异在于观测对象、数据来源和决策范围。Linux Survey-based ACS、基于 Beacon 的 LBPm 和 Cisco DCA 分别代表信道环境测量、邻近网络干扰估计和多接入点协同管理三种思路。</p>
+<h4 id="Linux-ACS：基于信道忙时与噪声的选频"><a href="#Linux-ACS：基于信道忙时与噪声的选频" class="headerlink" title="Linux ACS：基于信道忙时与噪声的选频"></a>Linux ACS：基于信道忙时与噪声的选频</h4><p>Linux Wireless 文档介绍了一种基于 Survey 的 ACS 算法，hostapd（Linux 无线接入点管理程序）具有相应实现。Survey 是无线驱动提供的射频观测统计，包含信道活动时间、忙时、发送时间和噪声底等信息。[S2][S8]</p>
+<p>当相应字段有效且扣除后的活动时间大于零时，校正后的忙时比例可写为：</p>
+<p>$$<br>R(f)&#x3D;\frac{T_{\mathrm{busy}}(f)-T_{\mathrm{tx}}(f)}{T_{\mathrm{active}}(f)-T_{\mathrm{tx}}(f)}<br>$$</p>
+<p>其中 $T_{\mathrm{tx}}$ 为本机发送时间；扣除该项的目的是减少自身发送对环境占用估计的影响。当驱动没有提供发送时间时，不执行该扣除。该方法还结合噪声底构造干扰因子；对于宽带信道，需要综合相关频段的干扰贡献。[S2][S8]</p>
+<p>ACS 的优势是观测对象为信道本身，而不是单纯统计附近的无线网络数量。对于驱动能提供可靠 Survey 的平台，它是有价值的参考方案。但 Survey 字段缺失、计数语义不同或采样不足都会影响结果；不能假定每款网卡均支持完整的统计能力。</p>
+<h4 id="LBPm：基于-Beacon-功率与邻频影响的选频"><a href="#LBPm：基于-Beacon-功率与邻频影响的选频" class="headerlink" title="LBPm：基于 Beacon 功率与邻频影响的选频"></a>LBPm：基于 Beacon 功率与邻频影响的选频</h4><p>论文 <em>Channel Selection in Uncoordinated IEEE 802.11 Networks Using Graph Coloring</em> 在第 4.2.2 节比较了三种 Beacon-based 信道选择方法。Beacon 是 AP（Access Point，无线接入点）周期发送的管理帧，用于公布网络存在及相关参数；接收端可以测量其接收功率。[S6]</p>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>比较依据</th>
+<th>主要差异</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>LNB（Least Number of Beacons）</td>
+<td>接收到的 Beacon 数量</td>
+<td>不区分信号强弱</td>
+</tr>
+<tr>
+<td>LBP（Least Beacon Power）</td>
+<td>同信道 Beacon 接收功率</td>
+<td>区分信号强弱，不计邻频贡献</td>
+</tr>
+<tr>
+<td>LBPm（Least Beacon Power masked）</td>
+<td>Beacon 接收功率及对邻近信道的影响</td>
+<td>同时考虑强弱和频谱关系</td>
+</tr>
+</tbody></table>
+<p>LBPm 对能够接收的 Beacon 进行功率估计，并将其影响分配到相关信道，选择累计干扰估计较低的信道。用一般形式表示这一思路：</p>
+<p>$$<br>I(f)&#x3D;\sum_i P_i K(f,f_i)<br>$$</p>
+<p>其中 $P_i$ 为第 $i$ 个观测对象的线性接收功率，$K(f,f_i)$ 表示其工作频率 $f_i$ 对候选频率 $f$ 的干扰贡献系数。此式为机制示意，而非论文中具体频谱干扰矩阵的复现。[S6]</p>
+<p>这种思路适合仅能获得周边网络频率和接收功率的平台。但 Beacon 功率不能反映各网络的实际数据业务负载，也不能完整覆盖隐藏节点和非 Wi-Fi 干扰。本文后续 BSS 评分采用与 LBPm 相近的思路，不等同于直接实现该论文算法。</p>
+<h4 id="Cisco-DCA：面向多-AP-的动态信道分配"><a href="#Cisco-DCA：面向多-AP-的动态信道分配" class="headerlink" title="Cisco DCA：面向多 AP 的动态信道分配"></a>Cisco DCA：面向多 AP 的动态信道分配</h4><p>Cisco 的 DCA（Dynamic Channel Assignment，动态信道分配）属于 RRM（Radio Resource Management，无线资源管理）体系。其决策范围不是某台 AP 独立选择一个信道，而是受管理的无线网络中多个 AP、多个射频接口之间的协调。[S7]</p>
+<p>DCA 利用同信道竞争、外部重叠网络、噪声和可选的信道负载信息构造代价指标，并由 RF Group（射频管理组）的协调节点评估候选信道计划。调整时还考虑邻居的影响与收益阈值，避免仅为短暂改善而频繁改变信道。[S7]</p>
+<p>这类方法适合集中管理的多 AP 网络，但需要持续观测、邻居关系及协同控制能力。对于只负责创建自身 Wi-Fi Direct Group 的自主 GO，不具备这些前提时，直接移植整个协调机制既不必要，也无法复现原方案的决策范围。</p>
+<h2 id="2-候选信道的范围与过滤"><a href="#2-候选信道的范围与过滤" class="headerlink" title="2. 候选信道的范围与过滤"></a>2. 候选信道的范围与过滤</h2><h3 id="2-1-本地能力与候选集合"><a href="#2-1-本地能力与候选集合" class="headerlink" title="2.1 本地能力与候选集合"></a>2.1 本地能力与候选集合</h3><p>候选集合描述允许选频策略参与比较的主信道。首先从本地无线设备读取频率能力和监管标记，再与应用允许的工作频率集合求交集。</p>
+<figure class="highlight sh"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 查看无线物理设备及其频率、信道限制和并发能力</span></span><br><span class="line">iw phy</span><br><span class="line"></span><br><span class="line"><span class="comment"># 查看当前监管域信息</span></span><br><span class="line">iw reg get</span><br><span class="line"></span><br><span class="line"><span class="comment"># 查询 WPA 提供的频率能力（支持此扩展的版本）</span></span><br><span class="line">wpa_cli -i wlan0 get_capability freq</span><br></pre></td></tr></table></figure>
+
+<p>例如，面向 2.4 GHz 与 5 GHz 双频设备，可以先定义以下 22 个常见的非 DFS 主信道作为候选示例。每个频率仍须经过实际环境的能力过滤，尤其是不同地区对 5 GHz 频段、室内使用和信道宽度的限制。</p>
+<table>
+<thead>
+<tr>
+<th>频段</th>
+<th>示例信道</th>
+<th>主信道频率（MHz）</th>
+<th align="right">数量</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>2.4 GHz</td>
+<td>CH1–13</td>
+<td>2412–2472，间隔 5</td>
+<td align="right">13</td>
+</tr>
+<tr>
+<td>5 GHz</td>
+<td>CH36&#x2F;40&#x2F;44&#x2F;48</td>
+<td>5180&#x2F;5200&#x2F;5220&#x2F;5240</td>
+<td align="right">4</td>
+</tr>
+<tr>
+<td>5 GHz</td>
+<td>CH149&#x2F;153&#x2F;157&#x2F;161&#x2F;165</td>
+<td>5745&#x2F;5765&#x2F;5785&#x2F;5805&#x2F;5825</td>
+<td align="right">5</td>
+</tr>
+<tr>
+<td>合计</td>
+<td></td>
+<td></td>
+<td align="right">22</td>
+</tr>
+</tbody></table>
+<p>候选集合是策略的输入，不代表这些频率在所有国家和设备上均可使用。也不代表 Group 最终一定采用 20 MHz 带宽。Client 端的实际工作频率能力同样需要考虑，不能仅凭 GO 本地能力推断双方兼容。</p>
+<h3 id="2-2-可观测信道与可建组信道"><a href="#2-2-可观测信道与可建组信道" class="headerlink" title="2.2 可观测信道与可建组信道"></a>2.2 可观测信道与可建组信道</h3><p>能够接收某个信道上的无线帧，并不意味着可以在该信道主动建立网络。Linux cfg80211 无线配置子系统会根据监管域、设备能力及使用条件限制不同信道上的行为。[S3][S4]</p>
+<table>
+<thead>
+<tr>
+<th>标记</th>
+<th>含义</th>
+<th>被动环境观测</th>
+<th>保守 GO 选频策略</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>无相关限制</td>
+<td>未报告以下启动发射限制</td>
+<td>可请求</td>
+<td>仍需检查候选及其他条件</td>
+</tr>
+<tr>
+<td><code>DISABLED</code></td>
+<td>禁止使用该信道</td>
+<td>排除</td>
+<td>排除</td>
+</tr>
+<tr>
+<td><code>NO_IR</code></td>
+<td>No Initiating Radiation，禁止主动发起无线辐射</td>
+<td>可在规则允许时请求接收观测</td>
+<td>排除</td>
+</tr>
+<tr>
+<td><code>RADAR</code> &#x2F; DFS</td>
+<td>涉及雷达检测与动态频率选择要求</td>
+<td>可在规则允许时请求被动观测</td>
+<td>排除</td>
+</tr>
+</tbody></table>
+<p>DFS（Dynamic Frequency Selection，动态频率选择）用于保护雷达等受保护业务。需要 DFS 的信道可能要求在建立网络前执行信道可用性检查，并在检测到雷达时停止相关信道使用。本文的低复杂度选频策略主动排除这些信道，不意味着所有设备在所有 DFS 信道上都绝对不能建立 GO。</p>
+<p>一些旧版或厂商 WPA 会使用 <code>PASSIVE_SCAN</code>、<code>NO_IBSS</code> 等不同的能力标记。<code>NO_IBSS</code> 的直接语义与 IBSS（独立基本服务集）有关，不能简单等同于现代 <code>NO_IR</code>；保守实现可以在未确认 GO 发射资格时排除相关候选。最终以当地法规、内核及驱动判断为准。</p>
+<p><strong>先过滤资格，再计算质量。</strong> 即使某个信道没有可见网络，或 Survey 忙时很低，只要不具备建组资格，就不能参与最终排序。</p>
+<h2 id="3-Survey：优先比较信道忙时比例"><a href="#3-Survey：优先比较信道忙时比例" class="headerlink" title="3. Survey：优先比较信道忙时比例"></a>3. Survey：优先比较信道忙时比例</h2><p>Survey 是无线驱动提供的信道环境统计。<code>iw dev wlan0 survey dump</code> 可以查询设备支持的活动时间、忙时和噪声等字段。活动时间表示射频开启或驻留观测的时间，忙时表示感知主信道繁忙的时间；具体计数范围与支持能力由驱动决定。[S4]</p>
+<p>对具备可靠观测的候选信道，可以采用简化忙时比例：</p>
+<p>$$<br>U(f)&#x3D;\frac{T_{\mathrm{busy}}(f)}{T_{\mathrm{active}}(f)}<br>$$</p>
+<p>其中 $f$ 是候选主频；$T_{\mathrm{busy}}$ 与 $T_{\mathrm{active}}$ 必须来自同一有效观测区间，单位可以同为 ms。$U$ 为 0～1 的无量纲比例，越小表示本次观测中信道被感知为忙的时间占比越低。</p>
+<p>若驱动提供累计计数，应使用扫描前后的有效增量；若提供能够确认更新的固定驻留覆盖型统计，则使用本轮记录。不能把累计计数与覆盖型统计混合计算。观测时间过短、计数重置、缺少字段、前后没有可信更新证据，均不应参与排序。可以设置 30 ms 等最低观测时间作为初始工程参数，但并不保证采样具有统计充分性。</p>
+<p>相比第 1.3 节的 Survey-based ACS，这个简化比例只依赖可靠的活动时间与忙时：不扣除本机发送时间，也不将噪声纳入评分。其目的在于降低跨驱动实现对可选统计字段的依赖；代价是无法对自身发送及噪声差异进行独立修正。[S2] 忙时比较是一种轻量的选频依据，不是对实际吞吐量的预测。</p>
+<h3 id="3-1-忙时近似同分区间"><a href="#3-1-忙时近似同分区间" class="headerlink" title="3.1 忙时近似同分区间"></a>3.1 忙时近似同分区间</h3><p>无线环境随时间变化，单次扫描中 12% 与 13% 的忙时差异不一定具有稳定意义。为了避免被较小的采样差异主导，可先计算有效候选的最小忙时比例 $U_{\min}$，再定义允许参加下一层比较的集合：</p>
+<p>$$<br>C_{\mathrm{near}}&#x3D;{f\mid U(f)\le U_{\min}+\varepsilon}<br>$$</p>
+<p>例如 $\varepsilon&#x3D;0.05$，表示允许比最低忙时高 <strong>5 个百分点</strong>，不是最低值的 5%。当最低忙时为 12% 时，范围为 12%～17%。超过 17% 的信道不再参与下一层比较。</p>
+<p>这个范围不是统计置信区间，也不是 Wi-Fi Direct 协议规定。它是工程策略中用于在小幅忙时差异和其他干扰信息之间作出折中的可调参数。</p>
+<h2 id="4-BSS：根据接收信号强度和频谱重叠估计干扰"><a href="#4-BSS：根据接收信号强度和频谱重叠估计干扰" class="headerlink" title="4. BSS：根据接收信号强度和频谱重叠估计干扰"></a>4. BSS：根据接收信号强度和频谱重叠估计干扰</h2><p>当多个信道的 Survey 忙时接近，或者无线驱动没有提供有效 Survey 数据时，可以利用 BSS（Basic Service Set，基本服务集）扫描记录估计周围无线网络可能造成的竞争与干扰。BSS 中通常包含 BSSID（网络实例标识）、主频和 RSSI（Received Signal Strength Indicator，接收信号强度指标），详情还可能提供扫描记录距上次更新的时间 <code>age</code>。这些数据可以通过 <code>SCAN_RESULTS</code> 和 <code>BSS</code> 等控制接口读取。[S5]</p>
+<h3 id="4-1-按信号强度进行加权"><a href="#4-1-按信号强度进行加权" class="headerlink" title="4.1 按信号强度进行加权"></a>4.1 按信号强度进行加权</h3><p>简单按网络数量选择信道容易忽略信号差异。一个接收到的强信号网络，在其他条件接近时可能比多个弱信号网络带来更大的竞争或干扰风险。因此，可以给不同 RSSI 的网络分配不同权重。</p>
+<p>RSSI 以 dBm 表示时，功率与 dBm 的关系为对数形式。以 -70 dBm 对应的功率作为归一化参考，定义相对功率：</p>
+<p>$$<br>P_r(r)&#x3D;10^{(r+70)&#x2F;10}<br>$$</p>
+<p>式中 $r$ 为 RSSI 数值（dBm）。信号强度增加 10 dB，相对功率增加 10 倍。例如 -60 dBm 对应参考功率的 10 倍，-80 dBm 对应 0.1 倍。</p>
+<p>为了避免极强信号完全支配评分，同时保留弱网络的基本影响，可以选择一种有上下限的经验权重：</p>
+<p>$$<br>w(r)&#x3D;0.25+\operatorname{clamp}\left(10^{(r+70)&#x2F;10},\ 0.01,\ 100\right)<br>$$</p>
+<p><code>clamp(x, a, b)</code> 表示将 $x$ 限制在 $a$ 和 $b$ 之间。0.25 是每个网络的基础权重，0.01 与 100 是相对功率项的下限和上限。这些数值为本文的工程示例参数，不是无线协议或驱动的固定要求。</p>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/717384f85f16440dacf02f08bc67ab25.png" alt="在这里插入图片描述"></p>
+<p>图中展示了信号每增加 10 dB 时相对功率的变化，以及上下限和基础权重对评分的影响。最终权重是无量纲的干扰估计量，不是 dBm、物理总功率或信道利用率。</p>
+<h3 id="4-2-信道频谱重叠系数"><a href="#4-2-信道频谱重叠系数" class="headerlink" title="4.2 信道频谱重叠系数"></a>4.2 信道频谱重叠系数</h3><p>无线网络的干扰不只发生在相同主信道上。2.4 GHz 频段相邻信道主频通常相隔 5 MHz，名义 20 MHz 信道会发生频谱重叠。对于宽带网络，即使主信道不同，实际占用范围也可能覆盖其他候选信道。</p>
+<p>为了用简单的计算表达这种关系，先假设候选信道与被观测网络均采用名义 20 MHz 矩形频谱。若两个主频之差为 $d&#x3D;|f-f_i|$，交叠宽度为 $\max(0,20-d)$ MHz，定义归一化重叠系数：</p>
+<p>$$<br>O(f,f_i)&#x3D;\frac{\max(0,20-|f-f_i|)}{20}<br>$$</p>
+<p>其中 $f$ 为候选主频，$f_i$ 为第 $i$ 个 BSS 的主频，单位均为 MHz。</p>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/a4e47abf57c54a3ea5ca218e4c36c910.png" alt="在这里插入图片描述"></p>
+<p>同一主频时，重叠系数为 1；频差为 5 MHz 时，重叠系数为 0.75；频差达到 20 MHz 时，该矩形模型中的重叠系数为 0。它只描述假定频谱范围的交叠程度，不意味着实际邻信道泄漏或接收机干扰也严格为零。</p>
+<p>如果扫描结果能够可靠提供真实带宽和中心频率，可以进一步构造宽度不同的频谱区间并计算交集。本文使用主频与名义 20 MHz 的简化模型，不应将它直接解释为 40&#x2F;80 MHz 网络的实际干扰范围。</p>
+<h3 id="4-3-将信号权重与重叠系数结合"><a href="#4-3-将信号权重与重叠系数结合" class="headerlink" title="4.3 将信号权重与重叠系数结合"></a>4.3 将信号权重与重叠系数结合</h3><p>对于每一个候选频率，将所有有效 BSS 对该信道的干扰贡献累加：</p>
+<p>$$<br>S(f)&#x3D;\sum_{i&#x3D;1}^{N}w(r_i),O(f,f_i)<br>$$</p>
+<p>这里 $N$ 是可用于计算的 BSS 记录数，$r_i$ 和 $f_i$ 分别为第 $i$ 条记录的接收信号强度及主频。计算时按 BSSID 与频率去重，避免同一记录因为同时出现在摘要表和详情表中被重复计分。</p>
+<p>该模型与第 1.3 节 LBPm 的功率叠加、邻频贡献思路相近，但将输入改为去重后的 BSS 缓存记录，并引入基础权重、功率限幅及名义 20 MHz 矩形重叠模型。这些均为独立的工程设计，并非论文指定参数。[S6] 该模型同时考虑三个因素：可见网络数量、接收信号强度及候选信道与网络的频谱重叠程度。评分越低，表示按本模型估计的周围网络干扰风险越低。评分并不包含各网络真实业务流量、隐藏节点、非 Wi-Fi 干扰及无线网卡并发调度情况，不能替代 Survey 的实际忙时观测。</p>
+<h3 id="4-4-扫描结果时效性与评分资格"><a href="#4-4-扫描结果时效性与评分资格" class="headerlink" title="4.4 扫描结果时效性与评分资格"></a>4.4 扫描结果时效性与评分资格</h3><p><code>SCAN_RESULTS</code> 和 <code>BSS</code> 返回的是扫描缓存视图。成功读到缓存，不等于本轮扫描重新观测到了其中每一个网络。应保留扫描完成状态、本轮请求频率、缓存记录时间（<code>age</code>，即距上次更新的时长）和解析完整性等信息。</p>
+<p>对于较旧的 BSS，仍可以将其视为保守的干扰提示，但不能据此确认目标网络当前在线。若只有摘要表，或详细表被截断、无法判断本轮是否有新观测，就不应把缺少记录直接当作该信道空闲。</p>
+<p>一种保守处理方式是：只有在扫描结束得到确认、能够解析完整详情且存在与本轮观测窗口相容的更新记录时，才让相应请求范围内的 BSS 评分参与显式选频。成功读取空摘要与空详情可以作为空缓存的有限证据，但仍须结合扫描结束和请求范围理解，并不能证明无线环境绝对没有网络。</p>
+<h2 id="5-分层自动选频策略"><a href="#5-分层自动选频策略" class="headerlink" title="5. 分层自动选频策略"></a>5. 分层自动选频策略</h2><h3 id="5-1-同一评价范围内比较"><a href="#5-1-同一评价范围内比较" class="headerlink" title="5.1 同一评价范围内比较"></a>5.1 同一评价范围内比较</h3><p>Survey 忙时比例 $U(f)$ 是时间占比，BSS 评分 $S(f)$ 是经验权重的累加。两者虽然都是无量纲数值，但物理含义和数值范围不同。未经归一化和权重标定直接相加，可能使变化范围更大的 BSS 评分掩盖忙时信息。</p>
+<p>一种分层决策顺序如下：</p>
+<ol>
+<li>只考虑通过能力与监管过滤的候选。</li>
+<li>如果存在可靠 Survey 观测，先在具有有效 Survey 的候选中确定最低忙时，取近似同分集合。</li>
+<li>只有近似同分集合中的每个候选都具有可比较的 BSS 评分时，才按评分选取最低者。若其中有候选缺少有效 BSS，统一跳过这一层比较，避免将缺失数据当作零干扰。</li>
+<li>如果没有任何有效 Survey，则只在具有可比较 BSS 评分的候选中选择最低评分者。</li>
+<li>在 BSS 同分，或近似同分集合不能进行 BSS 比较时，可以结合部署条件优先 5 GHz，再以固定候选顺序作确定性选择。</li>
+</ol>
+<p>5 GHz 偏好是可选策略，依赖双方的频段支持、覆盖距离和部署环境。它不是所有环境中的必然最优频段。近似同分集合中缺少 BSS 数据时，也可以选择更严格的最低忙时方案；本文示例采用频段偏好与固定顺序进行决胜。</p>
+<h3 id="5-2-选频算例"><a href="#5-2-选频算例" class="headerlink" title="5.2 选频算例"></a>5.2 选频算例</h3><p>以下为教学假设，所有候选均已通过资格过滤，所有 BSS 记录均具备可比较的有效评分条件；不是实际无线环境测量。设存在如下 5 条网络记录：</p>
+<table>
+<thead>
+<tr>
+<th>网络</th>
+<th>主信道</th>
+<th align="right">主频（MHz）</th>
+<th align="right">RSSI（dBm）</th>
+<th align="right">权重 $w(r)$</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A</td>
+<td>CH1</td>
+<td align="right">2412</td>
+<td align="right">-50</td>
+<td align="right">100.250</td>
+</tr>
+<tr>
+<td>B</td>
+<td>CH6</td>
+<td align="right">2437</td>
+<td align="right">-80</td>
+<td align="right">0.350</td>
+</tr>
+<tr>
+<td>C</td>
+<td>CH6</td>
+<td align="right">2437</td>
+<td align="right">-85</td>
+<td align="right">0.282</td>
+</tr>
+<tr>
+<td>D</td>
+<td>CH36</td>
+<td align="right">5180</td>
+<td align="right">-65</td>
+<td align="right">3.412</td>
+</tr>
+<tr>
+<td>E</td>
+<td>CH40</td>
+<td align="right">5200</td>
+<td align="right">-80</td>
+<td align="right">0.350</td>
+</tr>
+</tbody></table>
+<p>CH1 的网络 A 与 CH2（2417 MHz）相差 5 MHz，因此 A 对 CH2 的评分贡献是 $100.25\times0.75&#x3D;75.1875$。CH6 有两个弱信号网络，其评分约为 0.632；虽然网络数量更多，但在当前模型中评分远低于 CH1。这正是不能仅凭网络数量选择信道的原因。</p>
+<p>假设从 Survey 得到下列忙时比例，取 5 个百分点的近似同分区间：</p>
+<table>
+<thead>
+<tr>
+<th>候选</th>
+<th align="right">忙时比例</th>
+<th align="right">BSS 评分</th>
+<th>Survey 近似同分候选</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>CH1</td>
+<td align="right">12%</td>
+<td align="right">100.250</td>
+<td>是</td>
+</tr>
+<tr>
+<td>CH2</td>
+<td align="right">13%</td>
+<td align="right">75.188</td>
+<td>是</td>
+</tr>
+<tr>
+<td>CH6</td>
+<td align="right">27%</td>
+<td align="right">0.632</td>
+<td>否</td>
+</tr>
+<tr>
+<td>CH36</td>
+<td align="right">15%</td>
+<td align="right">3.412</td>
+<td>是</td>
+</tr>
+<tr>
+<td>CH40</td>
+<td align="right">19%</td>
+<td align="right">0.350</td>
+<td>否</td>
+</tr>
+</tbody></table>
+<p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="https://i-blog.csdnimg.cn/direct/e3e7d5cd1d3f4dfe81760377dc4f46de.png" alt="在这里插入图片描述"></p>
+<p>最低忙时为 12%，因此 CH1、CH2、CH36 均进入 17% 上限内的近似同分集合。比较三者的 BSS 评分后，选择 CH36（5180 MHz）。它不具有最低忙时，也不具有所有信道中的最低 BSS 评分，而是在两层约束下得到的结果。</p>
+<p>如果这些候选完全没有有效 Survey，且 BSS 数据仍然有效，则按 BSS 评分从全部有效候选中选取 CH40（5200 MHz）。因此，两条数据路径可能得到不同推荐；BSS 评分低不等于真实忙时低。</p>
+<h3 id="5-3-部分观测与无有效推荐"><a href="#5-3-部分观测与无有效推荐" class="headerlink" title="5.3 部分观测与无有效推荐"></a>5.3 部分观测与无有效推荐</h3><p>并非每次扫描都能取得所有候选的可靠数据。例如，有些设备仅对当前驻留的信道提供有效 Survey，有些驱动不提供 Survey，扫描缓存也可能不完整。</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line">flowchart TD</span><br><span class="line">    A[&quot;合法候选及有效性标记&quot;] --&gt; B&#123;&quot;存在有效 Survey？&quot;&#125;</span><br><span class="line">    B --&gt;|是| C[&quot;筛选最低忙时附近的候选&quot;]</span><br><span class="line">    B --&gt;|否| D&#123;&quot;存在有效 BSS 评分？&quot;&#125;</span><br><span class="line">    C --&gt; E[&quot;BSS 可比则评分择优，否则按固定策略决胜&quot;]</span><br><span class="line">    D --&gt;|是| F[&quot;选择最低有效 BSS 评分&quot;]</span><br><span class="line">    D --&gt;|否| G[&quot;无显式推荐&quot;]</span><br><span class="line">    E --&gt; H[&quot;输出推荐主频&quot;]</span><br><span class="line">    F --&gt; H</span><br></pre></td></tr></table></figure>
+
+<p>对于已有少量可靠观测的情况，可以在该有效子集内选择信道，同时保留覆盖不完整的标记。不能将从未测量过的忙时或干扰评分默认设置为零后参与排序，否则最缺少证据的信道反而最容易被选中。</p>
+<p>如果所有候选均缺乏可比较数据，则不提供显式推荐频率。此时可降级至原生 WPA 选频，但必须首先确认当前扫描已经结束、没有仍占用射频的未决操作，并且建组仍符合能力、应用安全策略及原始连接时限。原生选择不保证遵循本文的自定义候选偏好；若应用严格限制频率且无法确认原生策略满足约束，应直接停止建组而非放宽限制。</p>
+<h3 id="5-4-自主-GO-场景下的算法取舍"><a href="#5-4-自主-GO-场景下的算法取舍" class="headerlink" title="5.4 自主 GO 场景下的算法取舍"></a>5.4 自主 GO 场景下的算法取舍</h3><p>四种方案的核心区别如下。此处比较数据要求、决策机制及适用范围，不代表同一无线环境下的实测性能排名。[S2][S6][S7][S8]</p>
+<table>
+<thead>
+<tr>
+<th>对比维度</th>
+<th>Survey-based ACS</th>
+<th>LBPm</th>
+<th>Cisco DCA</th>
+<th>本文分层选频</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>主要观测</td>
+<td>Survey 时间与噪声</td>
+<td>Beacon 接收功率</td>
+<td>干扰、噪声、邻居及可选负载</td>
+<td>Survey 忙时、BSS 频率与 RSSI</td>
+</tr>
+<tr>
+<td>评估方式</td>
+<td>信道干扰因子</td>
+<td>功率与邻频影响累加</td>
+<td>多 AP 信道计划代价</td>
+<td>忙时优先、近似同分时 BSS 择优</td>
+</tr>
+<tr>
+<td>频谱关系</td>
+<td>结合目标带宽</td>
+<td>干扰掩模</td>
+<td>考虑重叠网络及带宽</td>
+<td>名义 20 MHz 矩形近似</td>
+</tr>
+<tr>
+<td>决策范围</td>
+<td>本地无线接口</td>
+<td>本地观测的无线网络</td>
+<td>受管理的 RF Group</td>
+<td>单个自主 GO 建组前</td>
+</tr>
+<tr>
+<td>主要前提</td>
+<td>可靠的 Survey 统计</td>
+<td>可接收的 Beacon</td>
+<td>持续测量及多 AP 协同</td>
+<td>至少一种有效的本地观测</td>
+</tr>
+<tr>
+<td>主要限制</td>
+<td>受驱动统计能力影响</td>
+<td>无法直接反映实际信道忙时</td>
+<td>依赖管理体系及协调能力</td>
+<td>观测覆盖有限、模型简化</td>
+</tr>
+</tbody></table>
+<p>嵌入式 Wi-Fi Direct 自主 GO 需要解决的是在有限建组时间内，从本地合法且可用的候选信道中选择一个相对合适的工作频率，而非为整片无线网络计算全局信道计划。分层策略的设计依据主要有以下四点。</p>
+<ul>
+<li><strong>适配不同无线驱动。</strong> 部分驱动能够提供有效 Survey，另一些驱动可能不提供这些统计，或缺少噪声、发送时间等字段。只依赖完整的 Survey 干扰因子会缩小可运行的平台范围；保留独立 BSS 路径，可以在具有可靠扫描记录时继续作出选择。</li>
+<li><strong>优先采用更直接的信道观测。</strong> 忙时能够反映本地感知的信道占用；BSS 评分反映的是已发现网络可能造成的干扰。忙时证据可用时先限制候选范围，只让 BSS 在近似同分时作进一步区分，避免仅因某个网络的 RSSI 较强就否定明显较空闲的信道。</li>
+<li><strong>保持模型与计算成本可控。</strong> 在只有 BSS 主频和 RSSI 的条件下，采用名义 20 MHz 的重叠系数，并对权重设置上下限。若候选数量为 $M$、BSS 记录数为 $N$，逐候选累加评分的时间复杂度为 $O(MN)$，忙时筛选及最终择优可通过线性遍历实现。不需要额外构建多 AP 拓扑或运行全局优化器；实际耗时仍取决于扫描、数据采集和平台执行情况。</li>
+<li><strong>约束选频与连接生命周期。</strong> 选频只发生在建组前，受扫描完成条件和连接截止时间约束。没有可靠推荐时才考虑原生 WPA 选频，不在既有 Group 运行期间自动切换信道，从而避免引入额外的运行中切频机制。</li>
+</ul>
+<p>第 5.2 节的同一组教学数据可以进一步说明选择边界：仅取最低忙时会选 CH1，单独使用本文 BSS 评分会选 CH40，分层比较则选 CH36。前两种分别是忙时单指标和 BSS 单指标的对照，不是完整 Linux ACS 或原始 LBPm 的复现。由于算例没有提供完整的发送时间、噪声、目标带宽干扰及多 AP 邻居观测，无法据此给出 Linux ACS、原始 LBPm 或 DCA 的严格输出，更不能用这组数据证明分层策略具有更高吞吐量。</p>
+<p>因此，本方案可理解为面向自主 GO 的轻量、本地、带观测降级能力的自动选频策略。5 个百分点的近似同分范围、0.25 的基础权重、功率限幅和 5 GHz 同分优先均属于工程取舍；其合理性需要结合设备能力、扫描覆盖和实际业务表现确定，并非经过上述文献证明的最优参数。</p>
+<h2 id="6-选频结果与-GO-建组"><a href="#6-选频结果与-GO-建组" class="headerlink" title="6. 选频结果与 GO 建组"></a>6. 选频结果与 GO 建组</h2><p>环境扫描与自主建组是两个不同的异步操作。扫描命令被接受后，应等待对应的完成事件，再读取 Survey 和 BSS。<code>CTRL-EVENT-SCAN-RESULTS</code> 是扫描结果可读的事件；支持扫描 ID 的版本可进一步关联本轮请求，避免把其他扫描的完成通知用于当前决策。[S5]</p>
+<p>完整流程如下：</p>
+<figure class="highlight plaintext"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line">flowchart TD</span><br><span class="line">    A[&quot;发起有界环境扫描&quot;] --&gt; B&#123;&quot;扫描已确认结束？&quot;&#125;</span><br><span class="line">    B --&gt;|否| C[&quot;继续有界等待或结束本次操作&quot;]</span><br><span class="line">    B --&gt;|是| D&#123;&quot;存在可靠推荐频率？&quot;&#125;</span><br><span class="line">    D --&gt;|是| E[&quot;P2P_GROUP_ADD freq=N&quot;]</span><br><span class="line">    D --&gt;|否且允许降级| F[&quot;P2P_GROUP_ADD&quot;]</span><br><span class="line">    D --&gt;|不允许降级| C</span><br><span class="line">    E --&gt; G[&quot;等待 P2P-GROUP-STARTED&quot;]</span><br><span class="line">    F --&gt; G</span><br></pre></td></tr></table></figure>
+
+<p>环境扫描应有明确的时间预算，避免在建组之前无限等待。若观测阶段超过目标预算，但扫描已经确认结束且原连接总期限尚未到期，可以按策略使用仍可靠的部分观测。若扫描结束状态无法确认，则不应仅因为软件计时超时就启动新的建组操作。取消请求和连接总截止时间优先于继续选频。</p>
+<p>最终可使用 <code>iw dev</code> 检查 Group 接口实际工作主信道、带宽与中心频率。<code>P2P_GROUP_ADD</code> 的 <code>OK</code> 仅表示命令被接受，<code>P2P-GROUP-STARTED</code> 才提供已建立 Group 的事件信息；若使用固定频率策略，应核对实际建组频率是否满足请求。客户端仍需完成发现、授权加入和 IP 配置等步骤。</p>
+<p>自动选频能够改善建组前的环境适应性，但其判断仅基于本地观测与有限扫描时刻。如果同一无线网卡还需承担 STA（Station，连接外部无线接入点的客户端接口）等角色，候选频率还可能受到并发能力和射频调度的限制。仅凭低忙时或低 BSS 评分，不能保证实际 JOIN 成功率和后续通信实时性。无线共存问题属于另一层运行约束。</p>
+<h2 id="资料来源"><a href="#资料来源" class="headerlink" title="资料来源"></a>资料来源</h2><h3 id="S1-wpa-supplicant-—-Wi-Fi-Direct-控制接口"><a href="#S1-wpa-supplicant-—-Wi-Fi-Direct-控制接口" class="headerlink" title="[S1] wpa_supplicant — Wi-Fi Direct 控制接口"></a>[S1] wpa_supplicant — Wi-Fi Direct 控制接口</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://sources.debian.org/src/wpa/2%3A2.9.0-21%2Bdeb11u2/wpa_supplicant/README-P2P">README-P2P（Debian wpa 2.9 公开镜像）</a>。</li>
+<li>使用位置：第 1、6 节。</li>
+<li>支撑内容：自主 GO 建组、<code>P2P_GROUP_ADD</code> 与 <code>freq</code> 参数、Group 相关事件的语义。具体控制接口和频率支持取决于运行环境。</li>
+</ul>
+<h3 id="S2-Linux-Wireless-—-Automatic-Channel-Selection"><a href="#S2-Linux-Wireless-—-Automatic-Channel-Selection" class="headerlink" title="[S2] Linux Wireless — Automatic Channel Selection"></a>[S2] Linux Wireless — Automatic Channel Selection</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://wireless.docs.kernel.org/en/latest/en/users/documentation/acs.html">ACS（Automatic Channel Selection）</a>，访问日期：2026 年 11 月 29 日。</li>
+<li>使用位置：第 1、3、4、5 节。</li>
+<li>支撑内容：利用 Survey 时间统计、噪声与频谱关系进行信道选择的公开技术思路，以及第 1.3、5.4 节的 ACS 对比。本文的简化忙时、RSSI 权重、重叠系数和分层决策是独立工程示例，不是该文档规定的干扰因子公式。</li>
+</ul>
+<h3 id="S3-Linux-Wireless-—-Regulatory-rules-processing"><a href="#S3-Linux-Wireless-—-Regulatory-rules-processing" class="headerlink" title="[S3] Linux Wireless — Regulatory rules processing"></a>[S3] Linux Wireless — Regulatory rules processing</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://wireless.docs.kernel.org/en/latest/en/developers/regulatory/processing_rules.html">Linux 无线监管规则处理</a>，访问日期：2026 年 11 月 29 日。</li>
+<li>使用位置：第 2 节。</li>
+<li>支撑内容：信道监管限制、NO_IR 与被动接收观测的区别。</li>
+</ul>
+<h3 id="S4-Linux-Kernel-—-cfg80211-与-nl80211-接口"><a href="#S4-Linux-Kernel-—-cfg80211-与-nl80211-接口" class="headerlink" title="[S4] Linux Kernel — cfg80211 与 nl80211 接口"></a>[S4] Linux Kernel — cfg80211 与 nl80211 接口</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://www.kernel.org/doc/html/v6.13/driver-api/80211/cfg80211.html">Linux 6.13 cfg80211 文档</a>。</li>
+<li>使用位置：第 2、3 节。</li>
+<li>支撑内容：无线设备、信道限制、雷达相关标志和 Survey 数据结构。本文所列候选集合、最低观测时间和近似同分范围为可调整的示例策略参数。</li>
+</ul>
+<h3 id="S5-wpa-supplicant-—-Control-Interface"><a href="#S5-wpa-supplicant-—-Control-Interface" class="headerlink" title="[S5] wpa_supplicant — Control Interface"></a>[S5] wpa_supplicant — Control Interface</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://w1.fi/wpa_supplicant/devel/ctrl_iface_page.html">wpa_supplicant 2.5 控制接口文档</a>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://android.googlesource.com/platform/external/wpa_supplicant_8/+/74f70d4688040f5499074ee3e899467e2c4944be/wpa_supplicant/ChangeLog">公开 ChangeLog</a>。</li>
+<li>使用位置：第 2、4、6 节。</li>
+<li>支撑内容：扫描命令、异步结果事件、BSS 缓存查询及扫描标识扩展。能力查询、扫描参数和详情字段须以目标版本支持情况为准。</li>
+</ul>
+<h3 id="S6-Channel-Selection-in-Uncoordinated-IEEE-802-11-Networks-Using-Graph-Coloring"><a href="#S6-Channel-Selection-in-Uncoordinated-IEEE-802-11-Networks-Using-Graph-Coloring" class="headerlink" title="[S6] Channel Selection in Uncoordinated IEEE 802.11 Networks Using Graph Coloring"></a>[S6] Channel Selection in Uncoordinated IEEE 802.11 Networks Using Graph Coloring</h3><ul>
+<li>版本&#x2F;日期：Sensors, 2023, 23(13), 5932，2023 年 6 月 26 日。</li>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://pmc.ncbi.nlm.nih.gov/articles/PMC10347276/">论文全文（PubMed Central）</a>；<a target="_blank" rel="noopener external nofollow noreferrer" href="https://doi.org/10.3390/s23135932">DOI 10.3390&#x2F;s23135932</a>。</li>
+<li>定位：第 4.2.2 节 Beacon-Based Channel Selection Techniques。</li>
+<li>使用位置：第 1.3、4.3、5.4 节。</li>
+<li>支撑内容：LNB、LBP、LBPm 三类 Beacon 选频方法及邻频影响的处理思路。本文权重与矩形重叠公式不是原论文的具体实现。</li>
+</ul>
+<h3 id="S7-Cisco-Radio-Resource-Management-White-Paper-—-Dynamic-Channel-Assignment"><a href="#S7-Cisco-Radio-Resource-Management-White-Paper-—-Dynamic-Channel-Assignment" class="headerlink" title="[S7] Cisco Radio Resource Management White Paper — Dynamic Channel Assignment"></a>[S7] Cisco Radio Resource Management White Paper — Dynamic Channel Assignment</h3><ul>
+<li>版本&#x2F;日期：Cisco Wireless Controller 8.3 相关白皮书，更新于 2016 年 6 月 14 日。</li>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://www.cisco.com/c/en/us/td/docs/wireless/controller/technotes/8-3/b_RRM_White_Paper/dca.html">Dynamic Channel Assignment (DCA)</a>。</li>
+<li>定位：The Dynamic Channel Assignment (DCA) Algorithm、DCA in a Nutshell、DCA Sensitivity Threshold。</li>
+<li>使用位置：第 1.3、5.4 节。</li>
+<li>支撑内容：基于干扰、噪声、可选负载的代价评估，多 AP 邻居协调及抑制频繁切换的阈值机制。</li>
+</ul>
+<h3 id="S8-hostapd-—-Survey-based-ACS-公开实现"><a href="#S8-hostapd-—-Survey-based-ACS-公开实现" class="headerlink" title="[S8] hostapd — Survey-based ACS 公开实现"></a>[S8] hostapd — Survey-based ACS 公开实现</h3><ul>
+<li>URL&#x2F;文档：<a target="_blank" rel="noopener external nofollow noreferrer" href="https://android.googlesource.com/platform/external/wpa_supplicant_8/+/b25ba169dfb0b0d944233625e656f79f2e0184d7/src/ap/acs.c">Android 开源镜像中的 hostapd ACS 实现</a>。</li>
+<li>定位：<code>acs_survey_interference_factor()</code>、<code>acs_survey_chan_interference_factor()</code>。</li>
+<li>使用位置：第 1.3、5.4 节。</li>
+<li>支撑内容：忙时&#x2F;RX 时间选择、发送时间的条件扣除、噪声因子与多次有效观测的平均。该公开快照用于核对实际实现语义，不涉及私有项目源码；不同 hostapd 版本可能有差异。</li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/wdfk-prog">Liya Huang</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://wdfk-prog.space/posts/65f45df5/">https://wdfk-prog.space/posts/65f45df5/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" rel="external nofollow noreferrer" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://wdfk-prog.space" target="_blank">wdfk-prog的个人博客</a>！</span></div></div><div class="tag_share"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/WIFI-Direct/">WIFI-Direct</a></div><div class="post-share"><div class="social-share" data-image="/images/covers/04.jpg" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/sharejs/dist/js/social-share.min.js" defer></script></div></div><div class="post-reward"><div class="reward-button"><i class="fas fa-qrcode"></i>赞助</div><div class="reward-main"><ul class="reward-all"><li class="reward-item"><a href="/images/wechat.jpg" target="_blank"><img class="post-qr-code-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/wechat.jpg" alt="微信"/></a><div class="post-qr-code-desc">微信</div></li><li class="reward-item"><a href="/images/alipay.png" target="_blank"><img class="post-qr-code-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/alipay.png" alt="支付寶"/></a><div class="post-qr-code-desc">支付寶</div></li></ul></div></div><nav class="pagination-post" id="pagination"><a class="pagination-related" href="/posts/6df571/" title="wifi-direct-sta-p2p-coexistence"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/10.jpg" onerror="onerror=null;src='/images/404.jpg'" alt="cover of previous post"><div class="info"><div class="info-1"><div class="info-item-1">上一篇</div><div class="info-item-2">wifi-direct-sta-p2p-coexistence</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 真机实践：STA 与 P2P 共存对通信稳定性的影响 摘要：从无线接口并发、主副信道和射频分时调度出发，分析 STA 与 Wi-Fi Direct 共存对通信延时、抖动及 GO 发现的影响，并讨论同主信道、P2P 独占与独立无线网卡的适用条件。   @[toc]Wi-Fi Direct（Wi-Fi P2P，点对点无线连接）允许设备直接建立无线网络。其中 GO（Group Owner，组拥有者）负责建立 P2P Group 并维护无线接入，Client（客户端）加入该 Group；STA（Station，普通无线客户端）则连接外部 AP（Access Point，无线接入点），用于访问局域网或其他网络。STA 与 P2P 共存是指设备同时维持这两种连接，而不是将两种连接合并成同一个网络。 前文讨论了 GO 建组前的信道质量检测与自动选频。即使选择了干扰较少的信道，也还需要考虑另一项约束：无线设备是否能够在维持 STA 连接的同时，稳定地完成 P2P 发现、接入和数据传输。 1. 无线接口并发与射频资源1.1 STA 与 P2P 的网络关系一台设备可以连...</div></div></div></a><a class="pagination-related" href="/posts/628b600c/" title="wifi-direct-channel-quality"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/03.jpg" onerror="onerror=null;src='/images/404.jpg'" alt="cover of next post"><div class="info text-right"><div class="info-1"><div class="info-item-1">下一篇</div><div class="info-item-2">wifi-direct-channel-quality</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 真机实践：如何检测无线信道质量？ 摘要：从无线环境、目标网络和已连接链路三个层面解释信道质量，介绍 Linux 下主动与被动扫描、Survey 忙时统计、BSS 信号及缓存时效、Station 链路统计的获取与判读方法。   @[toc]Wi-Fi Direct（Wi-Fi P2P，点对点无线连接）允许设备在没有外部无线路由器的情况下建立无线网络。固定设备可以作为 GO（Group Owner，组所有者）创建网络，Client（客户端）通过 JOIN 加入已有的 Group。 缩短 JOIN 的发现耗时并不能解决所有无线连接问题。当目标网络无法被发现、连接建立后延迟增大，或者不同工作信道的通信表现存在差异时，需要进一步观测无线环境。Linux 提供的无线扫描结果、信道统计和连接统计分别描述不同层面的信息，不能用一个信号强度数值代替全部质量指标。 1. 无线信道质量的观测维度1.1 信道、中心频率与带宽无线信道用于组织可用的无线频谱。以 5 GHz 频段为例，CH153、CH157 和 CH161 的主信道中心频率分别为 5765、5785 和 580...</div></div></div></a></nav><div class="relatedPosts"><div class="headline"><i class="fas fa-thumbs-up fa-fw"></i><span>相关推荐</span></div><div class="relatedPosts-list"><a class="pagination-related" href="/posts/c260404/" title="01-wifi-direct-lab"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/02.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">01-wifi-direct-lab</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct教程 01：在 Ubuntu 搭建双 mac80211_hwsim + wpa_supplicant 2.12 摘要：Ubuntu Host 提供双 mac80211_hwsim radio，Docker 固化 wpa_supplicant 2.12 源码、构建依赖和 F12&#x2F;F5 调试环境，并说明 nl80211&#x2F;Netlink 边界。   @[toc]实验环境固定分成两层：Ubuntu Host 负责 Linux kernel 与 mac80211_hwsim，Docker 负责 wpa_supplicant 2.12 userspace、源码、编译依赖和调试工具。本文固定使用下面的工程路径： 12Ubuntu Host: /home/wdfk/share/wifi-directContainer:   /workspace  12345678910111213141516Ubuntu x86 VM│├── Linux kernel│   └── mac80211_hwsim radios=2│       ├── virtua...</div></div></div></a><a class="pagination-related" href="/posts/f713c98e/" title="03-wpa-supplicant-startup-driver"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/06.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">03-wpa-supplicant-startup-driver</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 教程 03：wpa_supplicant 启动到 driver 就绪——main、Interface 对象与 nl80211 backend 摘要：从 main() 追踪 global&#x2F;eloop、interface 对象与 driver backend 选择，明确 nl80211 userspace backend 和 mac80211_hwsim 的层次。   @[toc]本文从 wpa_supplicant main() 开始，只追踪启动骨架：命令行参数如何形成 interface 配置，global&#x2F;eloop 如何建立，struct wpa_supplicant 怎样创建，以及 -Dnl80211 最终怎样选中 wpa_driver_nl80211_ops。 需要特别区分两层“driver”：driver_nl80211.c 是 wpa_supplicant userspace backend；当前实验真正运行在 Linux kernel 中的无线驱动是 mac80211_hwsim。  1. 从 wpa_supplic...</div></div></div></a><a class="pagination-related" href="/posts/33170b43/" title="04-interface-protocol-init"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/10.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">04-interface-protocol-init</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 教程 04：Interface 协议子系统初始化——WPA&#x2F;EAPOL、WPS、DPP&#x2F;NAN、GAS 与 P2P callback 摘要：继续 wpa_supplicant_init_iface()，解释 WPA&#x2F;EAPOL、WPS、DPP&#x2F;NAN、GAS&#x2F;ANQP 与 P2P Core callback 的初始化。   @[toc]driver backend 已经选定后，wpa_supplicant_init_iface() 还要继续建立真正的协议运行环境。本文集中解释这部分：association&#x2F;EAPOL 相关状态为什么要准备，L2&#x2F;TKIP&#x2F;PMKID 分别承担什么，WPS、DPP、NAN、EAP_PROXY、GAS&#x2F;ANQP 是什么，以及 wpas_p2p_init() 在哪里绑定 P2P Core callbacks。  1. wpa_supplicant_init_wpa()：建立 WPA&#x2F;RSN 状态机wpas_init_driv...</div></div></div></a><a class="pagination-related" href="/posts/a2a54a10/" title="02-wpa-cli-to-p2p-find"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/05.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">02-wpa-cli-to-p2p-find</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct教程 02：从 wpa_cli main() 到 P2P_FIND——用源码注释追踪 CLI 控制命令发送 摘要：沿 wpa_supplicant 2.12 的 wpa_cli 实际执行路径，用连续源码片段和行内注释说明参数解析、eloop、UNIX datagram control socket、命令分发以及 P2P_FIND 的发送与同步回复。   @[toc]上一篇已经完成双 mac80211_hwsim radio、双 wpa_supplicant 2.12 实例和独立 control interface。本篇只追踪下面这条命令在 wpa_cli 进程内部如何执行： 1234sudo wpa_cli-2.12 \    -p /run/wpa_supplicant-p2p-a \    -i wlan0 \    p2p_find  目标是回答： 1234567891011Shell 输入 p2p_find    ↓wpa_cli 如何解析 -p / -i / p2p_find    ↓如何建立本地 control socket    ↓p2p...</div></div></div></a><a class="pagination-related" href="/posts/d9097c4b/" title="06-p2p-find-to-core"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/04.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">06-p2p-find-to-core</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 教程 06：P2P_FIND 进入 P2P Core——Social Channels、P2P_SEARCH 与第一轮扫描决策 摘要：从 p2p_ctrl_find() 追踪 P2P_FIND 参数、wpas_p2p_find()、p2p_find()、扫描模式与 P2P_SEARCH，直到 Core 请求第一轮 scan。   @[toc]control parser 已经识别 P2P_FIND。本文从 p2p_ctrl_find() 开始：先把文本参数转换为 wpas_p2p_find() 的结构化参数，再进入 P2P Core 的 p2p_find()，解释 Social Channels、P2P_FIND_START_WITH_FULL、enum p2p_scan_type 与 P2P_SEARCH 状态怎样共同决定第一轮扫描请求。 这里关注的是“P2P Core 为什么决定要 scan”，而不是 driver 如何执行 scan。  1. p2p_ctrl_find()：把 P2P_FIND 的文本参数变成 wpas_p2p_find() ...</div></div></div></a><a class="pagination-related" href="/posts/3fe6d478/" title="07-p2p-first-scan"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/07.jpg" alt="cover"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-09-29</div><div class="info-item-2">07-p2p-first-scan</div></div><div class="info-2"><div class="info-item-1">  Wi-Fi Direct 教程 07：第一次 P2P Scan 如何真正发出——WPS&#x2F;P2P IE、radio work 与 driver request 摘要：追踪 P2P Probe Request、radio work 与 nl80211 扫描提交，解释 no-CCK 速率约束及 Generic Netlink 的用户态&#x2F;内核态边界。   @[toc]P2P Core 已经请求第一轮 scan。本文从 wpas_p2p_scan() 开始，解释 P2P Wildcard SSID、WPS IE、P2P IE、频段分类与 radio work queue，并继续沿 wpa_drv_scan()、driver_nl80211_scan2()、wpa_driver_nl80211_scan() 追到 NL80211_CMD_TRIGGER_SCAN 被提交给 Linux kernel。进入 nl80211 backend 后，还需要回答两个直接影响调用链理解的问题：p2p_probe 为什么会禁用 2.4 GHz 的 802.11b legacy rat...</div></div></div></a></div></div><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div id="gitalk-container"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="card-widget card-info text-center"><div class="avatar-img"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/avatar.png" onerror="this.onerror=null;this.src='/images/friend_404.gif'" alt="avatar"/></div><div class="author-info-name">Liya Huang</div><div class="author-info-description">WORK-LIFE BALANCE</div><div class="site-data"><a href="/archives/"><div class="headline">文章</div><div class="length-num">690</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">68</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">73</div></a></div><a id="card-info-btn" target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/wdfk-prog"><i class="fab fa-github"></i><span>Follow Me</span></a><div class="card-info-social-icons"><a class="social-icon" href="https://github.com/wdfk-prog" rel="external nofollow noreferrer" target="_blank" title="GitHub"><i class="fab fa-github" style="color: #181717;"></i></a><a class="social-icon" href="https://wdfk-prog.blog.csdn.net/" rel="external nofollow noreferrer" target="_blank" title="CSDN"><i class="fas fa-blog" style="color: #FC5531;"></i></a><a class="social-icon" href="mailto:1425075683@qq.com" rel="external nofollow noreferrer" target="_blank" title="E-mail"><i class="fas fa-envelope" style="color: #4A4A4A;"></i></a><a class="social-icon" href="/images/wechat-qrcode.jpg" target="_blank" title="微信公众号"><i class="fab fa-weixin" style="color: #07C160;"></i></a><a class="social-icon" href="/atom.xml" target="_blank" title="RSS"><i class="fas fa-rss" style="color: #EE802F;"></i></a></div></div><div class="card-widget card-announcement"><div class="item-headline"><i class="fas fa-bullhorn fa-shake"></i><span>公告</span></div><div class="announcement_content">欢迎光临！有任何问题或想法，欢迎在文章下留言交流，或者通过 <a href='/about/'>关于页面</a> 联系我。</div></div><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>目录</span><span class="toc-percentage"></span></div><div class="toc-content is-expand"><ol class="toc"><li class="toc-item toc-level-1"><a class="toc-link" href="#Wi-Fi-Direct-%E7%9C%9F%E6%9C%BA%E5%AE%9E%E8%B7%B5%EF%BC%9A%E5%A6%82%E4%BD%95%E4%B8%BA-GO-%E9%80%89%E6%8B%A9%E6%9B%B4%E5%90%88%E9%80%82%E7%9A%84%E4%BF%A1%E9%81%93%EF%BC%9F"><span class="toc-number">1.</span> <span class="toc-text">Wi-Fi Direct 真机实践：如何为 GO 选择更合适的信道？</span></a><ol class="toc-child"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E8%87%AA%E4%B8%BB-GO-%E7%9A%84%E9%80%89%E9%A2%91%E6%96%B9%E5%BC%8F"><span class="toc-number">1.1.</span> <span class="toc-text">1. 自主 GO 的选频方式</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-WPA-%E5%8E%9F%E7%94%9F%E9%80%89%E9%A2%91%E4%B8%8E%E6%8C%87%E5%AE%9A%E9%A2%91%E7%8E%87"><span class="toc-number">1.1.1.</span> <span class="toc-text">1.1 WPA 原生选频与指定频率</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-%E5%9F%BA%E4%BA%8E%E7%8E%AF%E5%A2%83%E8%A7%82%E6%B5%8B%E7%9A%84%E8%87%AA%E5%8A%A8%E9%80%89%E9%A2%91"><span class="toc-number">1.1.2.</span> <span class="toc-text">1.2 基于环境观测的自动选频</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-3-%E5%85%B8%E5%9E%8B%E8%87%AA%E5%8A%A8%E4%BF%A1%E9%81%93%E9%80%89%E6%8B%A9%E7%AE%97%E6%B3%95"><span class="toc-number">1.1.3.</span> <span class="toc-text">1.3 典型自动信道选择算法</span></a><ol class="toc-child"><li class="toc-item toc-level-4"><a class="toc-link" href="#Linux-ACS%EF%BC%9A%E5%9F%BA%E4%BA%8E%E4%BF%A1%E9%81%93%E5%BF%99%E6%97%B6%E4%B8%8E%E5%99%AA%E5%A3%B0%E7%9A%84%E9%80%89%E9%A2%91"><span class="toc-number">1.1.3.1.</span> <span class="toc-text">Linux ACS：基于信道忙时与噪声的选频</span></a></li><li class="toc-item toc-level-4"><a class="toc-link" href="#LBPm%EF%BC%9A%E5%9F%BA%E4%BA%8E-Beacon-%E5%8A%9F%E7%8E%87%E4%B8%8E%E9%82%BB%E9%A2%91%E5%BD%B1%E5%93%8D%E7%9A%84%E9%80%89%E9%A2%91"><span class="toc-number">1.1.3.2.</span> <span class="toc-text">LBPm：基于 Beacon 功率与邻频影响的选频</span></a></li><li class="toc-item toc-level-4"><a class="toc-link" href="#Cisco-DCA%EF%BC%9A%E9%9D%A2%E5%90%91%E5%A4%9A-AP-%E7%9A%84%E5%8A%A8%E6%80%81%E4%BF%A1%E9%81%93%E5%88%86%E9%85%8D"><span class="toc-number">1.1.3.3.</span> <span class="toc-text">Cisco DCA：面向多 AP 的动态信道分配</span></a></li></ol></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%80%99%E9%80%89%E4%BF%A1%E9%81%93%E7%9A%84%E8%8C%83%E5%9B%B4%E4%B8%8E%E8%BF%87%E6%BB%A4"><span class="toc-number">1.2.</span> <span class="toc-text">2. 候选信道的范围与过滤</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E6%9C%AC%E5%9C%B0%E8%83%BD%E5%8A%9B%E4%B8%8E%E5%80%99%E9%80%89%E9%9B%86%E5%90%88"><span class="toc-number">1.2.1.</span> <span class="toc-text">2.1 本地能力与候选集合</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%8F%AF%E8%A7%82%E6%B5%8B%E4%BF%A1%E9%81%93%E4%B8%8E%E5%8F%AF%E5%BB%BA%E7%BB%84%E4%BF%A1%E9%81%93"><span class="toc-number">1.2.2.</span> <span class="toc-text">2.2 可观测信道与可建组信道</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-Survey%EF%BC%9A%E4%BC%98%E5%85%88%E6%AF%94%E8%BE%83%E4%BF%A1%E9%81%93%E5%BF%99%E6%97%B6%E6%AF%94%E4%BE%8B"><span class="toc-number">1.3.</span> <span class="toc-text">3. Survey：优先比较信道忙时比例</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%BF%99%E6%97%B6%E8%BF%91%E4%BC%BC%E5%90%8C%E5%88%86%E5%8C%BA%E9%97%B4"><span class="toc-number">1.3.1.</span> <span class="toc-text">3.1 忙时近似同分区间</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-BSS%EF%BC%9A%E6%A0%B9%E6%8D%AE%E6%8E%A5%E6%94%B6%E4%BF%A1%E5%8F%B7%E5%BC%BA%E5%BA%A6%E5%92%8C%E9%A2%91%E8%B0%B1%E9%87%8D%E5%8F%A0%E4%BC%B0%E8%AE%A1%E5%B9%B2%E6%89%B0"><span class="toc-number">1.4.</span> <span class="toc-text">4. BSS：根据接收信号强度和频谱重叠估计干扰</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E6%8C%89%E4%BF%A1%E5%8F%B7%E5%BC%BA%E5%BA%A6%E8%BF%9B%E8%A1%8C%E5%8A%A0%E6%9D%83"><span class="toc-number">1.4.1.</span> <span class="toc-text">4.1 按信号强度进行加权</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E4%BF%A1%E9%81%93%E9%A2%91%E8%B0%B1%E9%87%8D%E5%8F%A0%E7%B3%BB%E6%95%B0"><span class="toc-number">1.4.2.</span> <span class="toc-text">4.2 信道频谱重叠系数</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E5%B0%86%E4%BF%A1%E5%8F%B7%E6%9D%83%E9%87%8D%E4%B8%8E%E9%87%8D%E5%8F%A0%E7%B3%BB%E6%95%B0%E7%BB%93%E5%90%88"><span class="toc-number">1.4.3.</span> <span class="toc-text">4.3 将信号权重与重叠系数结合</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-4-%E6%89%AB%E6%8F%8F%E7%BB%93%E6%9E%9C%E6%97%B6%E6%95%88%E6%80%A7%E4%B8%8E%E8%AF%84%E5%88%86%E8%B5%84%E6%A0%BC"><span class="toc-number">1.4.4.</span> <span class="toc-text">4.4 扫描结果时效性与评分资格</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%88%86%E5%B1%82%E8%87%AA%E5%8A%A8%E9%80%89%E9%A2%91%E7%AD%96%E7%95%A5"><span class="toc-number">1.5.</span> <span class="toc-text">5. 分层自动选频策略</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%90%8C%E4%B8%80%E8%AF%84%E4%BB%B7%E8%8C%83%E5%9B%B4%E5%86%85%E6%AF%94%E8%BE%83"><span class="toc-number">1.5.1.</span> <span class="toc-text">5.1 同一评价范围内比较</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E9%80%89%E9%A2%91%E7%AE%97%E4%BE%8B"><span class="toc-number">1.5.2.</span> <span class="toc-text">5.2 选频算例</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E9%83%A8%E5%88%86%E8%A7%82%E6%B5%8B%E4%B8%8E%E6%97%A0%E6%9C%89%E6%95%88%E6%8E%A8%E8%8D%90"><span class="toc-number">1.5.3.</span> <span class="toc-text">5.3 部分观测与无有效推荐</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-4-%E8%87%AA%E4%B8%BB-GO-%E5%9C%BA%E6%99%AF%E4%B8%8B%E7%9A%84%E7%AE%97%E6%B3%95%E5%8F%96%E8%88%8D"><span class="toc-number">1.5.4.</span> <span class="toc-text">5.4 自主 GO 场景下的算法取舍</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E9%80%89%E9%A2%91%E7%BB%93%E6%9E%9C%E4%B8%8E-GO-%E5%BB%BA%E7%BB%84"><span class="toc-number">1.6.</span> <span class="toc-text">6. 选频结果与 GO 建组</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%B5%84%E6%96%99%E6%9D%A5%E6%BA%90"><span class="toc-number">1.7.</span> <span class="toc-text">资料来源</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#S1-wpa-supplicant-%E2%80%94-Wi-Fi-Direct-%E6%8E%A7%E5%88%B6%E6%8E%A5%E5%8F%A3"><span class="toc-number">1.7.1.</span> <span class="toc-text">[S1] wpa_supplicant — Wi-Fi Direct 控制接口</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S2-Linux-Wireless-%E2%80%94-Automatic-Channel-Selection"><span class="toc-number">1.7.2.</span> <span class="toc-text">[S2] Linux Wireless — Automatic Channel Selection</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S3-Linux-Wireless-%E2%80%94-Regulatory-rules-processing"><span class="toc-number">1.7.3.</span> <span class="toc-text">[S3] Linux Wireless — Regulatory rules processing</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S4-Linux-Kernel-%E2%80%94-cfg80211-%E4%B8%8E-nl80211-%E6%8E%A5%E5%8F%A3"><span class="toc-number">1.7.4.</span> <span class="toc-text">[S4] Linux Kernel — cfg80211 与 nl80211 接口</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S5-wpa-supplicant-%E2%80%94-Control-Interface"><span class="toc-number">1.7.5.</span> <span class="toc-text">[S5] wpa_supplicant — Control Interface</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S6-Channel-Selection-in-Uncoordinated-IEEE-802-11-Networks-Using-Graph-Coloring"><span class="toc-number">1.7.6.</span> <span class="toc-text">[S6] Channel Selection in Uncoordinated IEEE 802.11 Networks Using Graph Coloring</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S7-Cisco-Radio-Resource-Management-White-Paper-%E2%80%94-Dynamic-Channel-Assignment"><span class="toc-number">1.7.7.</span> <span class="toc-text">[S7] Cisco Radio Resource Management White Paper — Dynamic Channel Assignment</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S8-hostapd-%E2%80%94-Survey-based-ACS-%E5%85%AC%E5%BC%80%E5%AE%9E%E7%8E%B0"><span class="toc-number">1.7.8.</span> <span class="toc-text">[S8] hostapd — Survey-based ACS 公开实现</span></a></li></ol></li></ol></li></ol></div></div><div class="card-widget card-recent-post"><div class="item-headline"><i class="fas fa-history"></i><span>最新文章</span></div><div class="aside-list"><div class="aside-list-item"><a class="thumbnail" href="/posts/6df571/" title="wifi-direct-sta-p2p-coexistence"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/10.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="wifi-direct-sta-p2p-coexistence"/></a><div class="content"><a class="title" href="/posts/6df571/" title="wifi-direct-sta-p2p-coexistence">wifi-direct-sta-p2p-coexistence</a><time datetime="2026-11-30T02:35:48.330Z" title="更新于 2026-11-30 10:35:48">2026-11-30</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/65f45df5/" title="wifi-direct-go-channel-selection"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/04.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="wifi-direct-go-channel-selection"/></a><div class="content"><a class="title" href="/posts/65f45df5/" title="wifi-direct-go-channel-selection">wifi-direct-go-channel-selection</a><time datetime="2026-11-30T02:26:59.813Z" title="更新于 2026-11-30 10:26:59">2026-11-30</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/1ab5bdd5/" title="wifi-direct-pin-admission"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/07.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="wifi-direct-pin-admission"/></a><div class="content"><a class="title" href="/posts/1ab5bdd5/" title="wifi-direct-pin-admission">wifi-direct-pin-admission</a><time datetime="2026-11-29T08:20:11.898Z" title="更新于 2026-11-29 16:20:11">2026-11-29</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/628b600c/" title="wifi-direct-channel-quality"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/03.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="wifi-direct-channel-quality"/></a><div class="content"><a class="title" href="/posts/628b600c/" title="wifi-direct-channel-quality">wifi-direct-channel-quality</a><time datetime="2026-11-29T08:18:41.176Z" title="更新于 2026-11-29 16:18:41">2026-11-29</time></div></div><div class="aside-list-item"><a class="thumbnail" href="/posts/a6825c0f/" title="wifi-direct-join-latency"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/covers/08.jpg" onerror="this.onerror=null;this.src='/images/404.jpg'" alt="wifi-direct-join-latency"/></a><div class="content"><a class="title" href="/posts/a6825c0f/" title="wifi-direct-join-latency">wifi-direct-join-latency</a><time datetime="2026-11-29T03:34:21.978Z" title="更新于 2026-11-29 11:34:21">2026-11-29</time></div></div></div></div></div></div></main><footer id="footer" style="background-image: url(/images/covers/04.jpg);"><div class="footer-flex"><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">文档</div><div class="footer-flex-content"><a href="/categories/linux/" target="_blank" title="🚀 linux">🚀 linux</a><a href="/categories/rt-thread/" target="_blank" title="📑 rt-thread">📑 rt-thread</a><a href="/categories/uboot/" target="_blank" title="📌 uboot">📌 uboot</a><a href="/categories/LoraWan/" target="_blank" title="⚔️ LoraWan">⚔️ LoraWan</a><a href="/categories/hpatch/" target="_blank" title="❓ hpatch">❓ hpatch</a><a href="/categories/git/" target="_blank" title="⚡️ git">⚡️ git</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">其他</div><div class="footer-flex-content"><a href="/gallery/" target="_blank" title="图库">图库</a><a href="/messageboard/" target="_blank" title="留言板">留言板</a><a href="/shuoshuo/" target="_blank" title="说说">说说</a><a href="/link/" target="_blank" title="示例">示例</a><a href="/link/" target="_blank" title="友链">友链</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">框架</div><div class="footer-flex-content"><a href="https://hexo.io/zh-cn/" rel="external nofollow noreferrer" target="_blank" title="Hexo">Hexo</a><a href="https://butterfly.js.org/" rel="external nofollow noreferrer" target="_blank" title="Butterfly">Butterfly</a></div></div></div><div class="footer-flex-items"><div class="footer-flex-item"><div class="footer-flex-title">贊助</div><div class="footer-flex-content"><div><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/images/alipay.png" alt='wdfk_prog' width='100px' height='100px'></div></div></div></div></div><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2025 - 2026 By Liya Huang</span><span class="framework-info"><span class="footer-separator">|</span><span>框架 </span><a target="_blank" rel="noopener external nofollow noreferrer" href="https://hexo.io">Hexo 8.0.0</a><span class="footer-separator">|</span><span>主题 </span><a target="_blank" rel="noopener external nofollow noreferrer" href="https://github.com/jerryc127/hexo-theme-butterfly">Butterfly 5.5.1</a></span></div><div class="footer_custom_text">你好，欢迎来到我的 <a href="/about/">数字花园</a>!</div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" title="目录"><i class="fas fa-list-ul"></i></button><button id="chat-btn" type="button" title="聊天" style="display:none"><i class="fas fa-message"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js"></script><script src="/js/main.js"></script><script src="https://cdn.jsdelivr.net/npm/@fancyapps/ui/dist/fancybox/fancybox.umd.min.js"></script><script src="https://cdn.jsdelivr.net/npm/instant.page/instantpage.min.js" type="module"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload/dist/lazyload.iife.min.js"></script><script src="https://cdn.jsdelivr.net/npm/node-snackbar/dist/snackbar.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const applyThemeDefaultsConfig = theme => {
+    if (theme === 'dark-mode') {
+      Chart.defaults.color = "rgba(255, 255, 255, 0.8)"
+      Chart.defaults.borderColor = "rgba(255, 255, 255, 0.2)"
+      Chart.defaults.scale.ticks.backdropColor = "transparent"
+    } else {
+      Chart.defaults.color = "rgba(0, 0, 0, 0.8)"
+      Chart.defaults.borderColor = "rgba(0, 0, 0, 0.1)"
+      Chart.defaults.scale.ticks.backdropColor = "transparent"
+    }
+  }
+
+  // Recursively traverse the config object and automatically apply theme-specific color schemes
+  const applyThemeConfig = (obj, theme) => {
+    if (typeof obj !== 'object' || obj === null) return
+
+    Object.keys(obj).forEach(key => {
+      const value = obj[key]
+      // If the property is an object and has theme-specific options, apply them
+      if (typeof value === 'object' && value !== null) {
+        if (value[theme]) {
+          obj[key] = value[theme] // Apply the value for the current theme
+        } else {
+          // Recursively process child objects
+          applyThemeConfig(value, theme)
+        }
+      }
+    })
+  }
+
+  const runChartJS = ele => {
+    window.loadChartJS = true
+
+    Array.from(ele).forEach((item, index) => {
+      const chartSrc = item.firstElementChild
+      const chartID = item.getAttribute('data-chartjs-id') || ('chartjs-' + index) // Use custom ID or default ID
+      const width = item.getAttribute('data-width')
+      const existingCanvas = document.getElementById(chartID)
+
+      // If a canvas already exists, remove it to avoid rendering duplicates
+      if (existingCanvas) {
+          existingCanvas.parentNode.remove()
+      }
+
+      const chartDefinition = chartSrc.textContent
+      const canvas = document.createElement('canvas')
+      canvas.id = chartID
+
+      const div = document.createElement('div')
+      div.className = 'chartjs-wrap'
+
+      if (width) {
+        div.style.width = width
+      }
+
+      div.appendChild(canvas)
+      chartSrc.insertAdjacentElement('afterend', div)
+
+      const ctx = document.getElementById(chartID).getContext('2d')
+
+      const config = JSON.parse(chartDefinition)
+
+      const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark-mode' : 'light-mode'
+
+      // Set default styles (initial setup)
+      applyThemeDefaultsConfig(theme)
+
+      // Automatically traverse the config and apply dual-mode color schemes
+      applyThemeConfig(config, theme)
+
+      new Chart(ctx, config)
+    })
+  }
+
+  const loadChartJS = () => {
+    const chartJSEle = document.querySelectorAll('#article-container .chartjs-container')
+    if (chartJSEle.length === 0) return
+
+    window.loadChartJS ? runChartJS(chartJSEle) : btf.getScript('https://cdn.jsdelivr.net/npm/chart.js/dist/chart.umd.min.js').then(() => runChartJS(chartJSEle))
+  }
+
+  // Listen for theme change events
+  btf.addGlobalFn('themeChange', loadChartJS, 'chartjs')
+  btf.addGlobalFn('encrypt', loadChartJS, 'chartjs')
+
+  window.pjax ? loadChartJS() : document.addEventListener('DOMContentLoaded', loadChartJS)
+})()</script><script>(() => {
+  const abcjsInit = () => {
+    const abcjsFn = () => {
+      setTimeout(() => {
+        const sheets = document.querySelectorAll(".abc-music-sheet")
+        for (let i = 0; i < sheets.length; i++) {
+          const ele = sheets[i]
+          if (ele.children.length > 0) continue
+
+          // Parse parameters from data-params attribute
+          let params = {}
+          const dp = ele.getAttribute("data-params")
+          if (dp) {
+            try {
+              params = JSON.parse(dp)
+            } catch (e) {
+              console.error("Failed to parse data-params:", e)
+            }
+          }
+
+          // Merge parsed parameters with the responsive option
+          // Ensures params content appears before responsive
+          const options = { ...params, responsive: "resize" }
+
+          // Render the music score using ABCJS.renderAbc
+          ABCJS.renderAbc(ele, ele.innerHTML, options)
+        }
+      }, 100)
+    }
+
+    if (typeof ABCJS === "object") {
+      abcjsFn()
+    } else {
+      btf.getScript("https://cdn.jsdelivr.net/npm/abcjs/dist/abcjs-basic-min.min.js").then(abcjsFn)
+    }
+  }
+
+  if (window.pjax) {
+    abcjsInit()
+  } else {
+    window.addEventListener("load", abcjsInit)
+  }
+
+  btf.addGlobalFn("encrypt", abcjsInit, "abcjs")
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const commentCount = n => {
+    const isCommentCount = document.querySelector('#post-meta .gitalk-comment-count')
+    if (isCommentCount) {
+      isCommentCount.textContent= n
+    }
+  }
+
+  const initGitalk = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyGitalk = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const gitalk = new Gitalk({
+      clientID: 'Ov23livBmwx65h3XIdfT',
+      clientSecret: '9f23bdaa2ea11322f9f405d77bcdc27166077a7d',
+      repo: 'wdfk-prog.github.io',
+      owner: 'wdfk-prog',
+      admin: ['wdfk-prog'],
+      updateCountCallback: commentCount,
+      ...option,
+      id: isShuoshuo ? path : (option && option.id) || '95da29cc6e86b8256a8ab0663153dcfc'
+    })
+
+    gitalk.render('gitalk-container')
+  }
+
+  const loadGitalk = async(el, path) => {
+    if (typeof Gitalk === 'function') initGitalk(el, path)
+    else {
+      await btf.getCSS('https://cdn.jsdelivr.net/npm/gitalk/dist/gitalk.min.css')
+      await btf.getScript('https://cdn.jsdelivr.net/npm/gitalk/dist/gitalk.min.js')
+      initGitalk(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Gitalk' === 'Gitalk'
+      ? window.shuoshuoComment = { loadComment: loadGitalk }
+      : window.loadOtherComment = loadGitalk
+    return
+  }
+
+  if ('Gitalk' === 'Gitalk' || !false) {
+    if (false) btf.loadComment(document.getElementById('gitalk-container'), loadGitalk)
+    else loadGitalk()
+  } else {
+    window.loadOtherComment = loadGitalk
+  }
+})()</script></div><script>window.newestComments = {
+  changeContent: content => {
+    if (content === '') return content
+
+    content = content.replace(/<img.*?src="(.*?)"?[^\>]+>/ig, '[图片]') // replace image link
+    content = content.replace(/<a[^>]+?href=["']?([^"']+)["']?[^>]*>([^<]+)<\/a>/gi, '[链接]') // replace url
+    content = content.replace(/<pre><code>.*?<\/pre>/gi, '[代码]') // replace code
+    content = content.replace(/<code>.*?<\/code>/gi, '[代码]') // replace code
+    content = content.replace(/<[^>]+>/g, "") // remove html tag
+
+    if (content.length > 150) {
+      content = content.substring(0, 150) + '...'
+    }
+    return content
+  },
+
+  generateHtml: (array, ele) => {
+    let result = ''
+
+    if (array.length) {
+      for (let i = 0; i < array.length; i++) {
+        result += '<div class="aside-list-item">'
+
+        if (true && array[i].avatar) {
+          const imgAttr = 'data-lazy-src'
+          const lazyloadNative = ''
+          result += `<a href="${array[i].url}" class="thumbnail"><img ${imgAttr}="${array[i].avatar}" alt="${array[i].nick}" ${lazyloadNative}></a>`
+        }
+
+        result += `<div class="content">
+        <a class="comment" href="${array[i].url}" title="${array[i].content}">${array[i].content}</a>
+        <div class="name"><span>${array[i].nick} / </span><time datetime="${array[i].date}">${btf.diffDate(array[i].date, true)}</time></div>
+        </div></div>`
+      }
+    } else {
+      result += '暂无评论'
+    }
+
+    ele.innerHTML = result
+    window.lazyLoadInstance && window.lazyLoadInstance.update()
+    window.pjax && window.pjax.refresh(ele)
+  },
+
+  newestCommentInit: (name, getComment) => {
+    const $dom = document.querySelector('#card-newest-comments .aside-list')
+    if ($dom) {
+      const data = btf.saveToLocal.get(name)
+      if (data) {
+        newestComments.generateHtml(JSON.parse(data), $dom)
+      } else {
+        getComment($dom)
+      }
+    }
+  },
+
+  run: (name, getComment) => {
+    newestComments.newestCommentInit(name, getComment)
+    btf.addGlobalFn('pjaxComplete', () => newestComments.newestCommentInit(name, getComment), name)
+  }
+}</script><script>window.addEventListener('load', () => {
+  const keyName = 'github-newest-comments'
+  const { changeContent, generateHtml, run } = window.newestComments
+
+  const findTrueUrl = (array, ele) => {
+    Promise.all(array.map(item =>
+      fetch(item.url).then(resp => resp.json()).then(data => {
+        let urlArray = data.body ? data.body.match(/(https?:\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})([\/\w \.-]*)*\/?/ig) : []
+        if (!Array.isArray(urlArray) || urlArray.length === 0) {
+          urlArray = [`${data.html_url}`]
+        }
+        if (data.user.login === 'utterances-bot') {
+          return urlArray.pop()
+        } else {
+          return urlArray.shift()
+        }
+      })
+    )).then(res => {
+        array = array.map((i,index)=> {
+          return {
+            ...i,
+            url: res[index]
+          }
+        })
+
+        btf.saveToLocal.set(keyName, JSON.stringify(array), 10/(60*24))
+        generateHtml(array, ele)
+    });
+  }
+
+  const getComment = ele => {
+    fetch('https://api.github.com/repos/wdfk-prog/wdfk-prog.github.io/issues/comments?sort=updated&direction=desc&per_page=6&page=1',{
+      "headers": {
+        Accept: 'application/vnd.github.v3.html+json'
+      }
+    })
+      .then(response => response.json())
+      .then(data => {
+        const githubArray = data.map(item => {
+          return {
+            'avatar': item.user.avatar_url,
+            'content': changeContent(item.body_html || item.body),
+            'nick': item.user.login,
+            'url': item.issue_url,
+            'date': item.updated_at
+          }
+        })
+        findTrueUrl(githubArray, ele)
+      }).catch(e => {
+        console.error(e)
+        ele.textContent= "无法获取评论，请确认相关配置是否正确"
+      })
+  }
+  run(keyName, getComment)
+})</script><div class="aplayer no-destroy" data-id="60198" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="false" data-volume="0.5"></div><script>
+  var titleTime, OriginTitile = document.title;
+  document.addEventListener("visibilitychange", function() {
+    if (document.hidden) {
+      titleTime = setTimeout(function() {
+        document.title = "w(ﾟДﾟ)w 不要走！再看看嘛！";
+      }, 300);
+    } else {
+      document.title = "♪(^∇^*)欢迎回来！" + OriginTitile;
+      titleTime = setTimeout(function() {
+        document.title = OriginTitile;
+      }, 2000);
+    }
+  });
+</script>
+<script id="canvas_nest" defer="defer" color="0,0,255" opacity="0.7" zIndex="-1" count="99" mobile="false" src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/canvas-nest.min.js"></script><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/activate-power-mode.min.js"></script><script>POWERMODE.colorful = true;
+POWERMODE.shake = true;
+POWERMODE.mobile = false;
+document.body.addEventListener('input', POWERMODE);
+</script><script id="click-heart" src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/dist/click-heart.min.js" async="async" mobile="false"></script><script>(() => {
+  window.ChatraID = '5cPWcnA8HKGzg5hoc'
+  window.Chatra = window.Chatra || function() {
+    (window.Chatra.q = window.Chatra.q || []).push(arguments)
+  }
+
+  btf.getScript('https://call.chatra.io/chatra.js').then(() => {
+    const isChatBtn = true
+    const isChatHideShow = true
+
+    if (isChatBtn) {
+      const close = () => {
+        Chatra('minimizeWidget')
+        Chatra('hide')
+      }
+
+      const open = () => {
+        Chatra('openChat', true)
+        Chatra('show')
+      }
+
+      window.ChatraSetup = { startHidden: true }
+    
+      window.chatBtnFn = () => document.getElementById('chatra').classList.contains('chatra--expanded') ? close() : open()
+
+      document.getElementById('chat-btn').style.display = 'block'
+    } else if (isChatHideShow) {
+      window.chatBtn = {
+        hide: () => Chatra('hide'),
+        show: () => Chatra('show')
+      }
+    }
+  })
+})()</script><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/aplayer/dist/APlayer.min.js"></script><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc/metingjs/dist/Meting.min.js"></script><script>(() => {
+  const destroyAplayer = () => {
+    if (window.aplayers) {
+      for (let i = 0; i < window.aplayers.length; i++) {
+        if (!window.aplayers[i].options.fixed) {
+          window.aplayers[i].destroy()
+        }
+      }
+    }
+  }
+
+  const runMetingJS = () => {
+    typeof loadMeting === 'function' && document.getElementsByClassName('aplayer').length && loadMeting()
+  }
+
+  btf.addGlobalFn('pjaxSend', destroyAplayer, 'destroyAplayer')
+  btf.addGlobalFn('pjaxComplete', loadMeting, 'runMetingJS')
+})()</script><script src="https://cdn.jsdelivr.net/npm/pjax/pjax.min.js"></script><script>(() => {
+  const pjaxSelectors = ["head > title","#config-diff","#body-wrap","#rightside-config-hide","#rightside-config-show",".js-pjax"]
+
+  window.pjax = new Pjax({
+    elements: 'a:not([target="_blank"])',
+    selectors: pjaxSelectors,
+    cacheBust: false,
+    analytics: true,
+    scrollRestoration: false
+  })
+
+  const triggerPjaxFn = (val) => {
+    if (!val) return
+    Object.values(val).forEach(fn => {
+      try {
+        fn()
+      } catch (err) {
+        console.debug('Pjax callback failed:', err)
+      }
+    })
+  }
+
+  document.addEventListener('pjax:send', () => {
+    // removeEventListener
+    btf.removeGlobalFnEvent('pjaxSendOnce')
+    btf.removeGlobalFnEvent('themeChange')
+
+    // reset readmode
+    const $bodyClassList = document.body.classList
+    if ($bodyClassList.contains('read-mode')) $bodyClassList.remove('read-mode')
+
+    triggerPjaxFn(window.globalFn.pjaxSend)
+  })
+
+  document.addEventListener('pjax:complete', () => {
+    btf.removeGlobalFnEvent('pjaxCompleteOnce')
+    document.querySelectorAll('script[data-pjax]').forEach(item => {
+      const newScript = document.createElement('script')
+      const content = item.text || item.textContent || item.innerHTML || ""
+      Array.from(item.attributes).forEach(attr => newScript.setAttribute(attr.name, attr.value))
+      newScript.appendChild(document.createTextNode(content))
+      item.parentNode.replaceChild(newScript, item)
+    })
+
+    triggerPjaxFn(window.globalFn.pjaxComplete)
+  })
+
+  document.addEventListener('pjax:error', e => {
+    if (e.request.status === 404) {
+      const usePjax = true
+      true
+        ? (usePjax ? pjax.loadUrl('/404.html') : window.location.href = '/404.html')
+        : window.location.href = e.request.responseURL
+    }
+  })
+})()</script><script async data-pjax src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章" type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js"></script></div><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-MF3J339H" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript></div><script src="/live2dw/lib/L2Dwidget.min.js?094cbace49a39548bed64abff5988b05"></script><script>L2Dwidget.init({"pluginRootPath":"live2dw/","pluginJsPath":"lib/","pluginModelPath":"assets/","tagMode":false,"debug":false,"model":{"jsonPath":"/live2dw/assets/hijiki.model.json"},"display":{"position":"right","width":150,"height":300},"mobile":{"show":false},"react":{"opacity":0.7},"log":false});</script><script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const heatmapChartDom = document.getElementById('heatmapChart');
+                if(heatmapChartDom){
+                    const heatmapChart = echarts.init(heatmapChartDom, 'dark');
+                    const cellSize = [18, 18];
+                    
+                    const groupByYear = (data) => {
+                        const result = {};
+                        data.forEach(([date, value]) => {
+                            const [year] = date.split('-').map(Number);
+                            if (!result[year]) {
+                                result[year] = [];
+                            }
+                            result[year].push([date, value]);
+                        });
+                        return result;
+                    };
+                    
+                    const groupedData = groupByYear([["2025-10-03",397],["2025-10-04",4],["2025-10-06",8],["2025-10-07",8],["2025-10-10",3],["2025-10-14",1],["2025-10-15",4],["2025-10-16",1],["2025-10-18",1],["2025-10-21",6],["2025-10-22",1],["2025-10-23",1],["2025-10-24",1],["2025-10-25",1],["2025-11-01",10],["2025-11-02",2],["2025-11-11",2],["2025-11-14",1],["2025-11-17",1],["2025-12-18",2],["2025-12-29",2],["2025-12-30",1],["2025-12-31",1],["2026-01-07",1],["2026-01-08",1],["2026-01-12",3],["2026-01-16",2],["2026-01-18",2],["2026-01-24",1],["2026-02-01",2],["2026-02-10",2],["2026-02-11",1],["2026-02-12",1],["2026-02-13",3],["2026-03-02",1],["2026-03-11",1],["2026-03-12",1],["2026-03-13",1],["2026-03-17",1],["2026-03-19",2],["2026-03-21",1],["2026-03-30",1],["2026-04-01",1],["2026-04-05",1],["2026-04-07",1],["2026-04-25",2],["2026-05-07",1],["2026-05-20",1],["2026-06-17",2],["2026-06-23",1],["2026-06-24",1],["2026-06-25",4],["2026-06-26",1],["2026-06-28",8],["2026-06-29",2],["2026-06-30",2],["2026-07-04",1],["2026-07-06",2],["2026-07-07",1],["2026-07-10",2],["2026-07-13",3],["2026-07-14",1],["2026-07-15",3],["2026-07-16",2],["2026-07-21",3],["2026-07-22",1],["2026-07-24",2],["2026-07-25",2],["2026-07-27",2],["2026-07-28",4],["2026-07-29",5],["2026-07-30",2],["2026-07-31",12],["2026-08-01",2],["2026-08-03",4],["2026-08-28",2],["2026-09-01",1],["2026-09-03",4],["2026-09-04",5],["2026-09-11",2],["2026-09-14",1],["2026-09-15",3],["2026-09-16",9],["2026-09-17",2],["2026-09-18",4],["2026-09-19",6],["2026-09-29",18],["2026-10-03",49],["2026-10-18",1],["2026-11-15",5],["2026-11-20",2],["2026-11-28",1],["2026-11-29",4],["2026-11-30",2]]);
+                    const years = Object.keys(groupedData).reverse();
+                    
+                    var initYear = parseInt(heatmapChartDom.getAttribute('year')) || new Date().getFullYear();
+                    const minYear = years[years.length - 1];
+                    const maxYear = years[0];
+                    if (initYear < minYear || initYear > maxYear) {
+                        initYear = maxYear;
+                    }
+                    console.log('[hexo-graph]generateHeatmapChart|initYear:', initYear, 'minYear:', minYear, 'maxYear:', maxYear);
+                    
+                    heatmapChart.setOption({
+                        grid: {},
+                        tooltip: { 
+                            position: 'top', 
+                            formatter: params => `${params.value[0]}: ${params.value[1]} Articles` 
+                        },
+                        calendar: { 
+                            top: '10%',
+                            left: 'left', 
+                            right: '8%',
+                            range: initYear,
+                            cellSize: cellSize, 
+                            splitLine: { lineStyle: { color: '#E0E0E0', width: 1 } }, 
+                            itemStyle: { borderWidth: 1, borderColor: '#E0E0E0' }, 
+                            dayLabel: { show: false },
+                            monthLabel: { show: true },
+                            yearLabel: { show: false },
+                        },
+                        visualMap: { 
+                            show: true,
+                            right: '8%',
+                            bottom: '5%',
+                            type: 'piecewise',
+                            orient: 'horizontal',
+                            text: ['More', 'Less'],
+                            min: 0,
+                            max: Math.max(...groupedData[initYear].map(item => item[1])),
+                            inRange: { color: ["#ACE7AE","#69C16D","#549F57"] }
+                        },
+                        legend: {
+                            type: 'scroll',
+                            icon: 'none',
+                            data: years,
+                            orient: 'vertical',
+                            top: '5%',
+                            right: 'right',
+                            itemWidth: 20,
+                            itemHeight: 20,
+                            itemGap: 10,
+                            pageIconSize: 10,
+                            pageTextStyle: { fontSize: 14 },
+                            selectedMode: 'single',
+                        },
+                        series: years.map(year => ({
+                            type: 'heatmap',
+                            coordinateSystem: 'calendar',
+                            data: groupedData[year],
+                            name: year,
+                            emphasis: {
+                                disabled: true,
+                            },
+                            silent: year !== initYear,
+                        })),
+                    });
+                    
+                    // init selected year
+                    heatmapChart.dispatchAction({
+                        type: 'legendSelect',
+                        name: initYear,
+                    });
+                    
+                    heatmapChart.on('legendselectchanged', function(params) {
+                        console.log('[hexo-graph]generateHeatmapChart|legendselectchanged:', params);
+                        const selectedYear = Object.keys(params.selected).find(key => params.selected[key]);
+                        if (selectedYear && groupedData[selectedYear]) {
+                            heatmapChart.setOption({
+                                calendar: {
+                                    range: selectedYear,
+                                },
+                                visualMap: {
+                                    max: Math.max(...groupedData[selectedYear].map(item => item[1])),
+                                },
+                                series: years.map(year => ({
+                                    type: 'heatmap',
+                                    coordinateSystem: 'calendar',
+                                    data: groupedData[year],
+                                    name: year,
+                                    emphasis: {
+                                        disabled: true,
+                                    },
+                                    silent: year !== selectedYear,
+                                })),
+                            });
+                        }
+                    });
+                    
+                    heatmapChart.on('click', function (params) {
+                        if (params.componentType === 'series') {
+                            const [year, month] = params.value[0].split('-');
+                            window.location.href = '/archives/' + year + '/' + month;
+                        }
+                    });
+                }
+            });
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const monthlyChartDom = document.getElementById('monthlyChart');
+                if(monthlyChartDom){
+                    const monthlyChart = echarts.init(monthlyChartDom, 'dark');
+                    monthlyChart.setOption({
+                        xAxis: { 
+                            type: 'category', 
+                            data: ["2025-10","2025-11","2025-12","2026-01","2026-02","2026-03","2026-04","2026-05","2026-06","2026-07","2026-08","2026-09","2026-10","2026-11"], 
+                            axisLabel: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        },
+                        yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#ccc' } } },
+                        series: [{
+                            name: 'Articles',
+                            type: 'line',
+                            data: [437,16,6,10,9,9,5,2,21,48,8,55,50,14],
+                            smooth: true,
+                            lineStyle: { color: '#5470C6', width: 2 },
+                            itemStyle: { color: '#5470C6' },
+                            areaStyle: { color: 'rgba(84, 112, 198, 0.4)' },
+                            symbolSize: 10,
+                            label: {
+                                show: true,
+                                position: 'top',
+                                formatter: params => params.value,
+                                fontSize: 14,
+                                color: '#000',
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            }
+                        }]
+                    });
+
+                    monthlyChart.on('click', function (params) {
+                        const [year, month] = params.name.split('-');
+                        window.location.href = '/archives/' + year + '/' + month;
+                    });
+                }
+            })
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const tagsChartDom = document.getElementById('tagsChart');
+                if(tagsChartDom){
+                    const tagsChart = echarts.init(tagsChartDom, 'dark');
+                    tagsChart.setOption({
+                        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+                        series: [{
+                            type: 'pie',
+                            radius: '60%',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":64},{"name":"drivers","value":59},{"name":"rt-thread","value":51},{"name":"LWIP","value":49},{"name":"u-boot分类","value":44},{"name":"canopen","value":43}],
+                            label: {
+                                position: 'outside',
+                                formatter: '{b} {c} ({d}%)',
+                                fontSize: 14,
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            },
+                            color: ["#5470C6","#91CC75","#FAC858","#EE6666","#73C0DE","#3BA272","#FC8452","#9A60B4"],
+                            labelLine: { show: true }
+                        }],
+                        legend: {
+                            bottom: '0',
+                            left: 'center',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":64},{"name":"drivers","value":59},{"name":"rt-thread","value":51},{"name":"LWIP","value":49},{"name":"u-boot分类","value":44},{"name":"canopen","value":43}].map(tag => tag.name),
+                            textStyle: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        }
+                    });
+
+                    tagsChart.on('click', function (params) {
+                        window.location.href = '/tags/' + params.name;
+                    });
+                }
+            })
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const categoriesChartDom = document.getElementById('categoriesChart');
+                if(categoriesChartDom){
+                    const categoriesChart = echarts.init(categoriesChartDom, 'dark');
+                    categoriesChart.setOption({
+                        xAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#ccc' } } },
+                        yAxis: { 
+                            type: 'category', 
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":63},{"name":"drivers","value":60},{"name":"rt-thread","value":51}].map(category => category.name).reverse(), 
+                            axisLabel: { fontSize: 14, fontWeight: 'bold', fontFamily: 'Microsoft YaHei, SimSun, serif' }
+                        },
+                        series: [{
+                            name: 'Category Count',
+                            type: 'bar',
+                            data: [{"name":"linux","value":267},{"name":"uboot","value":69},{"name":"kernel","value":63},{"name":"drivers","value":60},{"name":"rt-thread","value":51}].map(category => category.value).reverse(),
+                            label: {
+                                show: true,
+                                position: 'right',
+                                formatter: params => params.value,
+                                fontSize: 14,
+                                color: '#000',
+                                fontWeight: 'bold',
+                                fontFamily: 'Microsoft YaHei, SimSun, serif'
+                            },
+                            itemStyle: {
+                                color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                                    { offset: 0, color: '#91CC75' },
+                                    { offset: 1, color: '#73C0DE' }
+                                ])
+                            }
+                        }]
+                    });
+
+                    categoriesChart.on('click', function (params) {
+                        window.location.href = '/categories/' + params.name;
+                    });
+                }
+            });
+        </script>
+    
+        
+        <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const categoriesTreeChartDom = document.getElementById('categoriesTreeChart');
+                if(categoriesTreeChartDom){
+                    const treeChart = echarts.init(categoriesTreeChartDom, 'dark');
+                    treeChart.setOption({
+                        title: {
+                            text: '操作提示：单击展开分类，双击进入具体分类页面',
+                            textStyle: {
+                                fontSize: 12,
+                                color: '#999',
+                                fontWeight: 'normal'
+                            },
+                            bottom: 0,
+                            left: 'center'
+                        },
+                        tooltip: {
+                            trigger: 'item',
+                            triggerOn: 'mousemove'
+                        },
+                        series: [{
+                            type: 'tree',
+                            data: [{"name":"Categories","children":[{"name":"LWIP","children":[],"count":49,"path":"LWIP"},{"name":"LoraWan","children":[{"name":"LoRaWAN标准","children":[{"name":"LoRaWAN-Specification_ZH_CN","children":[{"name":"LoRaWAN-Specification_ZH_CN-190102","children":[{"name":"chapter","children":[],"count":20,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN/LoRaWAN-Specification_ZH_CN-190102/chapter"}],"count":22,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN/LoRaWAN-Specification_ZH_CN-190102"}],"count":22,"path":"LoraWan/LoRaWAN标准/LoRaWAN-Specification_ZH_CN"}],"count":22,"path":"LoraWan/LoRaWAN标准"}],"count":23,"path":"LoraWan"},{"name":"MCU","children":[],"count":44,"path":"MCU"},{"name":"ROS","children":[],"count":20,"path":"ROS"},{"name":"WIFI-Direct","children":[],"count":23,"path":"WIFI-Direct"},{"name":"VSCode","children":[],"count":5,"path":"VSCode"},{"name":"docker","children":[],"count":10,"path":"docker"},{"name":"canopen","children":[],"count":43,"path":"canopen"},{"name":"hpatch","children":[{"name":"libdivsufsort","children":[],"count":3,"path":"hpatch/libdivsufsort"},{"name":"SA-IS","children":[],"count":1,"path":"hpatch/SA-IS"}],"count":10,"path":"hpatch"},{"name":"freertos","children":[],"count":1,"path":"freertos"},{"name":"git","children":[],"count":14,"path":"git"},{"name":"linux","children":[{"name":"block","children":[],"count":12,"path":"linux/block"},{"name":"include","children":[],"count":10,"path":"linux/include"},{"name":"drivers","children":[{"name":"I2C","children":[],"count":4,"path":"linux/drivers/I2C"},{"name":"base","children":[],"count":16,"path":"linux/drivers/base"},{"name":"bus","children":[],"count":2,"path":"linux/drivers/bus"},{"name":"clk","children":[],"count":2,"path":"linux/drivers/clk"},{"name":"dma","children":[],"count":6,"path":"linux/drivers/dma"},{"name":"gpio","children":[],"count":2,"path":"linux/drivers/gpio"},{"name":"hid","children":[],"count":1,"path":"linux/drivers/hid"},{"name":"input","children":[],"count":2,"path":"linux/drivers/input"},{"name":"mmc","children":[],"count":4,"path":"linux/drivers/mmc"},{"name":"tty","children":[],"count":5,"path":"linux/drivers/tty"}],"count":60,"path":"linux/drivers"},{"name":"fs","children":[],"count":37,"path":"linux/fs"},{"name":"lib","children":[],"count":25,"path":"linux/lib"},{"name":"mm","children":[],"count":19,"path":"linux/mm"},{"name":"other","children":[],"count":17,"path":"linux/other"},{"name":"kernel","children":[{"name":"irq","children":[],"count":6,"path":"linux/kernel/irq"},{"name":"sched","children":[],"count":7,"path":"linux/kernel/sched"},{"name":"time","children":[],"count":10,"path":"linux/kernel/time"},{"name":"lock","children":[],"count":7,"path":"linux/kernel/lock"},{"name":"rcu","children":[],"count":3,"path":"linux/kernel/rcu"}],"count":63,"path":"linux/kernel"},{"name":"scripts","children":[],"count":2,"path":"linux/scripts"},{"name":"user","children":[],"count":4,"path":"linux/user"},{"name":"security","children":[],"count":1,"path":"linux/security"},{"name":"arch","children":[{"name":"arm","children":[],"count":10,"path":"linux/arch/arm"}],"count":10,"path":"linux/arch"}],"count":267,"path":"linux"},{"name":"other","children":[],"count":1,"path":"other"},{"name":"tmc5160","children":[],"count":1,"path":"tmc5160"},{"name":"低功耗管理","children":[],"count":2,"path":"低功耗管理"},{"name":"rt-thread","children":[{"name":"其他资料","children":[{"name":"fatfs","children":[],"count":1,"path":"rt-thread/其他资料/fatfs"}],"count":1,"path":"rt-thread/其他资料"}],"count":51,"path":"rt-thread"},{"name":"虚拟机","children":[],"count":5,"path":"虚拟机"},{"name":"嵌入式面试真题","children":[],"count":18,"path":"嵌入式面试真题"},{"name":"uboot","children":[{"name":"other","children":[],"count":12,"path":"uboot/other"},{"name":"子目录","children":[],"count":10,"path":"uboot/子目录"},{"name":"u-boot分类","children":[{"name":"api","children":[],"count":1,"path":"uboot/u-boot分类/api"},{"name":"arch","children":[{"name":"arm","children":[],"count":2,"path":"uboot/u-boot分类/arch/arm"}],"count":3,"path":"uboot/u-boot分类/arch"},{"name":"cmd","children":[],"count":1,"path":"uboot/u-boot分类/cmd"},{"name":"boot","children":[],"count":4,"path":"uboot/u-boot分类/boot"},{"name":"common","children":[],"count":10,"path":"uboot/u-boot分类/common"},{"name":"dm","children":[],"count":15,"path":"uboot/u-boot分类/dm"},{"name":"fdt","children":[],"count":1,"path":"uboot/u-boot分类/fdt"},{"name":"env","children":[],"count":1,"path":"uboot/u-boot分类/env"},{"name":"lib","children":[],"count":4,"path":"uboot/u-boot分类/lib"},{"name":"test","children":[],"count":1,"path":"uboot/u-boot分类/test"},{"name":"include","children":[],"count":3,"path":"uboot/u-boot分类/include"}],"count":44,"path":"uboot/u-boot分类"}],"count":69,"path":"uboot"},{"name":"运动控制","children":[],"count":2,"path":"运动控制"},{"name":"过滤算法","children":[],"count":3,"path":"过滤算法"},{"name":"杂谈","children":[],"count":25,"path":"杂谈"}],"count":0,"path":""}],
+                            initialTreeDepth: -1,
+                            top: '5%',
+                            bottom: '10%',
+                            left: '0%',
+                            right: '0%',
+                            symbolSize: 15,
+                            layout: 'orthogonal',
+                            orient: 'TB',
+                            itemStyle: {
+                                color: '#91CC75',
+                                borderColor: '#73C0DE'
+                            },
+                            label: {
+                                position: 'bottom',
+                                verticalAlign: 'middle',
+                                align: 'center',
+                                fontSize: 14,
+                                distance: 28,
+                                formatter: function(params) {
+                                    return params.data.name + (params.data.count ? ' (' + params.data.count + ')' : '');
+                                }
+                            },
+                            leaves: {
+                                label: {
+                                    position: 'top',
+                                    verticalAlign: 'middle',
+                                    align: 'center'
+                                }
+                            },
+                            emphasis: {
+                                focus: 'descendant'
+                            },
+                            expandAndCollapse: true
+                        }]
+                    });
+
+                    treeChart.on('dblclick', function (params) {
+                        if (params.data && params.data.path) {
+                            window.location.href = '/categories/' + params.data.path;
+                        }
+                    });
+                }
+            });
+        </script>
+    
+    </body></html>
